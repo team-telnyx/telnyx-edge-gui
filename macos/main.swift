@@ -539,13 +539,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
   func isPanel(_ url: URL?) -> Bool { url?.scheme?.lowercased() == "http" && url?.host == "127.0.0.1" && url?.port == server.port }
 
-  /// A blob: URL the panel's own page made (blob:http://127.0.0.1:<port>/<uuid>), such as "Save as file".
-  func isPanelBlob(_ url: URL) -> Bool {
-    let s = url.absoluteString
-    guard s.lowercased().hasPrefix("blob:") else { return false }
-    return isPanel(URL(string: String(s.dropFirst(5))))
-  }
-
   /// Only plain web links ever leave the app, and only to the default browser.
   func openExternal(_ url: URL) {
     guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -557,8 +550,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     guard let url = action.request.url else { return decisionHandler(.cancel) }
     // The window shows the panel and nothing else.
     if isPanel(url) { return decisionHandler(action.shouldPerformDownload ? .download : .allow) }
-    // Files the page builds itself download only from the panel's own blob: URLs.
-    if action.shouldPerformDownload && isPanelBlob(url) { return decisionHandler(.download) }
     // A link the user clicked in the panel opens in the browser; anything else is dropped.
     // target=_blank links arrive here with no target frame, before createWebViewWith, so
     // cancelling them here and opening them in the browser keeps them working.

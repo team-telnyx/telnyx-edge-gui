@@ -19,13 +19,14 @@ test('app.js and access.js never parse strings as HTML or write style attributes
   }
 });
 
-test('the Access & networking tab and the Networks page are wired in', async () => {
+test('the Access & networking tab is wired in, and there is no Networks page', async () => {
   const { TABS } = await import('../public/help.js');
   const { ACCESS_TAB } = await import('../public/access.js');
   assert.ok(TABS.functions.some(([k, label]) => k === ACCESS_TAB[0] && label === ACCESS_TAB[1]), 'TABS.functions lists ACCESS_TAB');
-  assert.ok(NAV.some((g) => g.items.some(([r]) => r === 'networks')), 'Networks is in the sidebar');
+  assert.ok(!NAV.some((g) => g.items.some(([r]) => r === 'networks')), 'Networks is not part of Edge Compute');
   assert.match(code, /FUNCTION_TABS\.push\(\{\s*key: ACCESS_TAB\[0\]/);
-  assert.match(code, /PAGES\.networks = /);
+  assert.doesNotMatch(code, /PAGES\.networks = /);
+  assert.match(code, /const accessDeps = \(alive\) => \(\{ ui: UI,/, 'access.js builds with the app\'s UI helpers');
 });
 
 test('the router opens only sidebar pages, never the internal handlers in PAGES', () => {
@@ -39,12 +40,7 @@ test('the router opens only sidebar pages, never the internal handlers in PAGES'
     if (internal.includes(name) || name.endsWith('Detail')) assert.ok(!routes.has(name), `${name} is internal but in NAV`);
     else assert.ok(routes.has(name), `PAGES.${name} is not reachable: add it to NAV`);
   }
-  for (const r of ['networks', 'regions', 'explorer', 'jobs', 'profiles']) assert.match(code, new RegExp(`^PAGES\\.${r} = `, 'm'), `no PAGES.${r}`);
-});
-
-test('the Network page names the Network in its breadcrumb once loaded', () => {
-  assert.match(code, /renderNetworkDetail\(body, \{ id, \.\.\.accessDeps\(alive\), onLoad: /);
-  assert.match(code, /const accessDeps = \(alive\) => \(\{ ui: UI,/, 'access.js builds with the app\'s UI helpers');
+  for (const r of ['regions', 'explorer', 'jobs', 'profiles']) assert.match(code, new RegExp(`^PAGES\\.${r} = `, 'm'), `no PAGES.${r}`);
 });
 
 test('every sidebar icon exists in ICONS', () => {

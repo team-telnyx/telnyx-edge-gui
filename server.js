@@ -369,13 +369,6 @@ async function edgeRoutes(req, res, s, parts, url) {
   if (parts.length < 2) return notFound(res);
   const profile = activeProfile(s);
   if (!profile) return send(res, 400, { error: 'No active profile. Add one under Profiles.' });
-  // Networks, WireGuard Interfaces, peers and DNS servers: lib/access.js checks every id and body.
-  if (parts[1] === 'networks') {
-    if (parts.length > 8) return notFound(res);
-    query(url, parts.length === 3 && parts[2] === 'regions' ? ['service'] : []);
-    if (url.searchParams.has('service')) v.oneOf(url.searchParams.get('service'), 'service', access.SERVICES);
-    return send(res, 200, await access.networkRoute(profile, req.method, parts.slice(2), url.searchParams, () => readBody(req, 1e4)));
-  }
   if (parts.length > 5) return notFound(res);
   const owner = s.vault.id;
   const force = v.oneOf(url.searchParams.get('refresh') ?? undefined, 'refresh', ['0', '1'], '0') === '1';

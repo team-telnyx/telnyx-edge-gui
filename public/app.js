@@ -4,7 +4,7 @@
 // user or the URL is ever parsed as HTML: strings always become text nodes.
 
 import { HELP, NAV, TABS, TOPICS } from './help.js';
-import { ACCESS_TAB, NETWORKS_PAGE, renderFunctionAccess, renderNetworks, renderNetworkDetail } from './access.js';
+import { ACCESS_TAB, renderFunctionAccess } from './access.js';
 
 const root = document.getElementById('root');
 
@@ -102,7 +102,6 @@ const ICONS = {
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   map: '<path d="m9 4-6 2v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
-  net: '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4m0 0-6 6m6-6 6 6"/>',
   actor: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/>',
   terminal: '<path d="m5 7 5 5-5 5M12 19h7"/>',
   users: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 8M22 21a7 7 0 0 0-5-6.7"/>',
@@ -995,10 +994,8 @@ const FUNCTION_TABS = [];
 const FUNCTION_CARDS = [];
 const UI = { h, node, fill, icon, chip, plain, code, mono, extLink, card, table, fieldsTable, dataTable, jsonBlock, btn, iconBtn, dialog, confirmDanger, api, toast, helpText, note, empty, loading, spinner, fmtDate, ago, enc };
 
-// Access & networking (public/access.js): the function tab and the Networks page, built with
-// the same UI builders. confirmDanger shows `message` as text; access.js passes only constant
-// text there and the object's name as `name`.
-const accessDeps = (alive) => ({ ui: UI, api, toast, alive, confirmDanger, refresh: () => route(true), copy: NATIVE ? (text) => native('copy', { text }) : undefined });
+// Access & networking (public/access.js): the function tab, built with the same UI builders.
+const accessDeps = (alive) => ({ ui: UI, api, toast, alive, copy: NATIVE ? (text) => native('copy', { text }) : undefined });
 FUNCTION_TABS.push({
   key: ACCESS_TAB[0],
   label: ACCESS_TAB[1],
@@ -1129,20 +1126,6 @@ PAGES.functionsDetail = async ({ id, sub, content, alive }) => {
     const body = await renderExtension(ext.render, ctx);
     if (alive()) fill(tab, body);
   } else fill(tab, empty('No such tab.'));
-};
-
-// ---------- networks ----------
-
-PAGES.networks = async ({ id, content, alive }) => {
-  const body = h('div');
-  fill(content, pageHead({ ic: 'net', title: NETWORKS_PAGE.title, topic: 'networks', desc: 'Private Networks, WireGuard Interfaces, peers and DNS servers that functions join.' }), body);
-  if (id) {
-    const crumbs = (label) => setCrumbs([[NETWORKS_PAGE.title, NETWORKS_PAGE.href], [label]], NETWORKS_PAGE.key);
-    crumbs(id);
-    return renderNetworkDetail(body, { id, ...accessDeps(alive), onLoad: (net) => { if (alive()) crumbs(net?.name || id); } });
-  }
-  setCrumbs([[NETWORKS_PAGE.title]]);
-  return renderNetworks(body, accessDeps(alive));
 };
 
 // ---------- regions ----------

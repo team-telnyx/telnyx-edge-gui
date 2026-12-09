@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1
+
+- **Networks page removed.** Networks, WireGuard Interfaces, peers and DNS servers are part of Telnyx Networking, not Edge Compute, and the page could change or delete networking used outside Edge. Manage them in the Telnyx portal. The app no longer calls any Networking API.
+- **Access & networking tab** now reads only the function record. In **Set up in func.toml**, paste the WireGuard Interface id; it's filled in when the function already has a network binding.
+- **Desktop apps** download files only from the panel itself. The exception for files the page built, used only by the removed peer configuration, is gone.
+
+Upgrading from 1.1.0 keeps your profiles, vaults and saved sign-ins.
+
 ## 1.1.0
 
 - **Clearer navigation.** The sidebar is grouped into **Compute** (Functions, Actors, Regions), **Configuration** (Secrets, API key bindings, Custom domains, Networks), **Storage** (SQL databases, KV namespaces, CloudFS filesystems), **Tools** (API explorer, Background jobs) and **Account** (Profiles). The Overview tiles follow the same groups, and the bar at the top shows the group, the object and the tab you're on.
