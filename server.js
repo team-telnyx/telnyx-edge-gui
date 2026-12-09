@@ -106,7 +106,7 @@ const readBody = (req, limit = 2e6) => new Promise((resolve, reject) => {
 });
 
 function cookies(req) {
-  const out = {};
+  const out = Object.create(null);
   for (const part of String(req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
     if (i < 1) continue;
@@ -351,6 +351,9 @@ const SUB_QUERY = {
   'kvs/keys': ['key', 'prefix', 'cursor', 'limit'],
 };
 
+/** A table entry for a name from the URL: own properties only, never inherited ones such as `constructor`. */
+const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
+
 /** Query parameters: only the named ones are allowed, each at most 2 kB. */
 function query(url, allowed) {
   const out = {};
@@ -413,7 +416,7 @@ async function edgeRoutes(req, res, s, parts, url) {
   v.edgeId(id);
   if (!sub) {
     if (M !== 'DELETE') query(url, []);
-    if (M === 'GET') return send(res, 200, await (DETAIL[kindName] || ((p, i) => edge.genericDetail(p, kindName, i)))(profile, id));
+    if (M === 'GET') return send(res, 200, await (own(DETAIL, kindName) || ((p, i) => edge.genericDetail(p, kindName, i)))(profile, id));
     if (M === 'PATCH') return send(res, 200, { item: await edge.update(profile, kindName, id, await readBody(req)) });
     if (M === 'DELETE') {
       const del = query(url, kindName === 'sqldbs' ? ['force'] : []);
@@ -421,14 +424,14 @@ async function edgeRoutes(req, res, s, parts, url) {
     }
     return notAllowed(res);
   }
-  const methods = SUBS['*'][sub] || SUBS[kindName]?.[sub];
+  const methods = own(SUBS['*'], sub) || own(own(SUBS, kindName) || {}, sub);
   if (!methods) return notFound(res);
   if (!methods.includes(M)) return notAllowed(res);
-  const subRule = SUB_IDS[`${kindName}/${sub}`];
+  const subRule = own(SUB_IDS, `${kindName}/${sub}`);
   if (subId === undefined ? subRule : !subRule) return notFound(res);
   if (Array.isArray(subRule) && !subRule.includes(subId)) return notFound(res);
   if (typeof subRule === 'function') subRule(subId);
-  const q = query(url, SUB_QUERY[`${kindName}/${sub}`] || []);
+  const q = query(url, own(SUB_QUERY, `${kindName}/${sub}`) || []);
 
   if (sub === 'duplicate') return send(res, 200, await edge.duplicate(profile, owner, kindName, id, await readBody(req)));
   if (sub === 'raw') return send(res, 200, await edge.get(profile, kindName, id));

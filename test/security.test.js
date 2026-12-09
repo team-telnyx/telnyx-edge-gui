@@ -243,6 +243,42 @@ test('server errors do not reveal internals or keys', async () => {
   assert.ok(r.status < 500 || !/at |\/Users\/|node:/.test(JSON.stringify(r.data)));
 });
 
+test('names inherited from Object are not object types or sub-resources', async () => {
+  const c = await signedIn();
+  for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+    for (const p of [`/api/${name}`, `/api/${name}/abc`, `/api/${name}/abc/keys`, `/api/functions/abc/${name}`, `/api/kvs/abc/${name}/x`]) {
+      const r = await c.req('GET', p);
+      assert.ok(r.status === 404 || r.status === 400, `${p} answered ${r.status}`);
+      assert.doesNotMatch(JSON.stringify(r.data), new RegExp(GOOD), `${p} leaks the key`);
+    }
+  }
+  for (const [k] of [...Object.entries(KEYS)]) assert.ok(transcript.every((t) => !t.includes(k)), 'no API key in any response');
+});
+
+test('two servers starting at once on a new data folder agree on server.key', async () => {
+  const { spawn } = await import('node:child_process');
+  const os = await import('node:os');
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname));
+  for (let round = 0; round < 5; round++) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-cp-key-'));
+    try {
+      const start = () => new Promise((resolve) => {
+        const p = spawn(process.execPath, ['--input-type=module', '-e', "await import('./lib/vault.js'); console.log('ok')"], { cwd: root, env: { ...process.env, EDGE_CP_DATA_DIR: dir } });
+        let out = '';
+        p.stdout.on('data', (d) => { out += d; });
+        p.stderr.on('data', (d) => { out += d; });
+        p.on('exit', (code) => resolve({ code, out }));
+      });
+      const runs = await Promise.all([start(), start(), start()]);
+      for (const r of runs) assert.equal(r.code, 0, r.out);
+      assert.equal(fs.readFileSync(path.join(dir, 'server.key')).length, 32);
+      assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], 'no temp files left');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('sign-in throttling locks an address after 8 failures', async () => {
   // A server of its own, so the lock does not affect the other tests.
   const own = await startPanel({ apiBase: mock.url });
