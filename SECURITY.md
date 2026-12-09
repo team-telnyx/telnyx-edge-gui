@@ -21,6 +21,7 @@ What was checked, and what was done about it.
 
 **Fixed**
 
+- **Page building.** Every page is now built with DOM APIs. No name, status, log line or value from Telnyx or from you is ever parsed as HTML, and the CSP enforces it.
 - **Sessions.** Every sign-in now starts a new session and ends the browser's previous one. *Sign out everywhere* (`POST /auth/logout-all`) ends every session of the vault. The CSRF token is compared in constant time.
 - **Cross-site requests.** API requests are refused when `Sec-Fetch-Site` is not `same-origin` or when `Origin` is not the panel itself. This also covers reads that return data, such as raw JSON, SQL exports and KV values. Bodies must be JSON, which a cross-site form cannot send.
 - **Input checks.** Every route checks its method, ids, query parameters, and body shape and size. Unknown sub-paths and parameters are refused instead of ignored. Malformed URL encoding and malformed cookies no longer cause a server error.
@@ -29,14 +30,13 @@ What was checked, and what was done about it.
 - **Key leaks.** Anything that looks like a key or bearer token is masked in error messages and in the server log, and errors the panel did not expect answer with a generic message.
 - **Vault storage.** Writes are atomic, with a private temp file per write. The data folder and its files are set to owner-only, also when an older build left them more open. `server.key` cannot be overwritten by a second server starting at the same time. The key derivation is stronger (scrypt N=2^15), and the vault id is bound to the ciphertext. 1.0.x vaults still open and are upgraded at the next sign-in.
 - **Sign-in throttling.** Failed sign-ins are now also counted per key. An IPv6 address counts as its whole /64, and IPv4-mapped addresses count as IPv4. `TRUST_PROXY=1` reads the client address from a reverse proxy.
-- **Headers.** The CSP is stricter (`default-src 'none'`, `object-src 'none'`). The panel also sends `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `Permissions-Policy`, and `Strict-Transport-Security` when `COOKIE_SECURE=1`. Dot files under `public/` are not served.
+- **Headers.** The CSP is stricter (`default-src 'none'`, `object-src 'none'`, `style-src 'self'` without inline styles, and Trusted Types, so no string can be written into the page as HTML). The panel also sends `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `Permissions-Policy`, and `Strict-Transport-Security` when `COOKIE_SECURE=1`. Dot files under `public/` are not served.
 - **Host checks off loopback.** `ALLOWED_HOSTS` limits the host names the panel answers to.
 - **Mac and Windows apps.** The window only loads the panel. Other links open in the browser only if they are `http`/`https`, and new windows are refused. Bridge messages are accepted only from the panel's main frame, and each command and its arguments are checked. The server gets a minimal environment, and keys are masked in logs. New Keychain items ask to stay on this Mac and not sync (see the accepted risks for what that means for an ad hoc signed app). The app's own sign-in request skips any system proxy and does not follow redirects. On Windows, developer tools (in release builds), autofill, password saving and permission requests are off.
 - **Builds and releases.** Every GitHub Action is pinned to a full commit SHA. The workflow is read-only by default, and only the release job, which runs on tags alone, can write. Checkouts do not keep the token. Release checksums are verified after they are written. The Node.js downloads are matched exactly against nodejs.org's SHA-256 list, over HTTPS only.
 
 **Accepted risks**
 
-- Style attributes still need `style-src 'unsafe-inline'`. Scripts do not.
 - The vault key, and the decrypted profiles, stay in the server's memory while a session is open. The server needs them to call Telnyx.
 - A vault upgraded to format 2 cannot be opened by a 1.0.x build.
 - The Node.js checksum list is trusted because it comes over HTTPS from nodejs.org. Its GPG signature is not checked.

@@ -222,6 +222,9 @@ test('security headers and CSP on HTML, JSON and errors', async () => {
     assert.match(csp, /script-src 'self'(;|$)/, p);
     assert.match(csp, /frame-ancestors 'none'/, p);
     assert.match(csp, /object-src 'none'/, p);
+    assert.match(csp, /style-src 'self'(;|$)/, p);
+    assert.match(csp, /require-trusted-types-for 'script'/, p);
+    assert.match(csp, /trusted-types 'none'/, p);
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(r.headers.get('x-frame-options'), 'DENY');
     assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
