@@ -59,7 +59,12 @@ enum Keychain {
       var add = base
       add[kSecValueData as String] = data
       add[kSecAttrLabel as String] = "\(appName) saved sign-ins"
-      add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+      // Ask for a non-synced, this-device-only item. An ad hoc signed app uses the file-based
+      // login keychain, which ignores these attributes, so in practice access is guarded by the
+      // per-app permission macOS asks for. Existing items keep their attributes (updates only
+      // replace the data), and the lookup query is unchanged, so older builds' items are found.
+      add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      add[kSecAttrSynchronizable as String] = kCFBooleanFalse
       status = SecItemAdd(add as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw KeychainError(status) }
@@ -76,6 +81,14 @@ struct PanelError: LocalizedError {
   let message: String
   init(_ m: String) { message = m }
   var errorDescription: String? { message }
+}
+
+/// Refuses every redirect, so the sign-in request (and its key) only ever reaches the URL it was sent to.
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                  newRequest req: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
 }
 
 // MARK: - Node server
@@ -135,6 +148,18 @@ final class PanelServer {
     return p.terminationStatus == 0 && s?.isEmpty == false ? s : nil
   }
 
+  /// Hides API keys, bearer tokens and apiKey fields in server output before it is shown anywhere.
+  static func redact(_ text: String) -> String {
+    let patterns = [
+      #"(?i)(bearer\s+)[^\s"',]+"#,
+      #"(?i)("?api_?key"?\s*[:=]\s*"?)[^\s"',}]+"#,
+      #"\b(KEY)[A-Za-z0-9_.~+/=-]{8,}"#,
+    ]
+    var s = text
+    for p in patterns { s = s.replacingOccurrences(of: p, with: "$1[redacted]", options: .regularExpression) }
+    return s
+  }
+
   func start(onReady: @escaping (Result<Void, Error>) -> Void) {
     guard let node = PanelServer.findNode() else {
       return onReady(.failure(PanelError("Node.js 22.5 or later was not found. Install it with “brew install node” and open \(appName) again.")))
@@ -143,33 +168,73 @@ final class PanelServer {
       return onReady(.failure(PanelError("The app bundle is missing its server files.")))
     }
     try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportDir.path)
 
     let p = Process()
     p.executableURL = URL(fileURLWithPath: node)
     p.arguments = [serverDir.appendingPathComponent("server.js").path]
     p.currentDirectoryURL = serverDir
-    var env = env
-    env["PORT"] = String(port)
-    env["HOST"] = "127.0.0.1"
-    env["EDGE_CP_DATA_DIR"] = supportDir.path
-    env["EDGE_CP_EXIT_WITH_PARENT"] = "1"
-    p.environment = env
+    // Only what the server needs; nothing else from our own environment is passed on.
+    var childEnv: [String: String] = [
+      "PATH": env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+      "HOME": env["HOME"] ?? NSHomeDirectory(),
+      "TMPDIR": env["TMPDIR"] ?? NSTemporaryDirectory(),
+      "PORT": String(port),
+      "HOST": "127.0.0.1",
+      "EDGE_CP_DATA_DIR": supportDir.path,
+      "EDGE_CP_EXIT_WITH_PARENT": "1",
+    ]
+    // Same pass-through as the Windows app: proxy and extra CA settings, for corporate networks.
+    for name in ["LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"] {
+      if let value = env[name] { childEnv[name] = value }
+    }
+    p.environment = childEnv
 
     let out = Pipe()
+    let err = Pipe()
     p.standardInput = stdin
     p.standardOutput = out
-    p.standardError = FileHandle.standardError
+    p.standardError = err
+    let readyLock = NSLock()
     var ready = false
+    let isReady = { () -> Bool in readyLock.lock(); defer { readyLock.unlock() }; return ready }
+    // stdout is only watched for the start-up line and never echoed.
+    var seen = ""
     out.fileHandleForReading.readabilityHandler = { h in
-      let chunk = String(data: h.availableData, encoding: .utf8) ?? ""
-      FileHandle.standardOutput.write(chunk.data(using: .utf8)!)
-      if !ready && chunk.contains("Control Panel on") {
-        ready = true
+      let data = h.availableData
+      guard !isReady() else { return }
+      seen = String((seen + (String(data: data, encoding: .utf8) ?? "")).suffix(4096))
+      if seen.contains("Control Panel on") {
+        readyLock.lock(); ready = true; readyLock.unlock()
+        seen = ""
         DispatchQueue.main.async { onReady(.success(())) }
       }
     }
+    // stderr is passed on for debugging, a whole line at a time so a key split across two
+    // reads is still found, with anything that looks like a key removed.
+    var errBuffer = Data()
+    let flushErr = { (line: Data) in
+      let text = String(decoding: line, as: UTF8.self)
+      FileHandle.standardError.write(Data(PanelServer.redact(text).utf8))
+    }
+    err.fileHandleForReading.readabilityHandler = { h in
+      let data = h.availableData
+      if data.isEmpty {
+        if !errBuffer.isEmpty { flushErr(errBuffer); errBuffer.removeAll() }
+        return
+      }
+      errBuffer.append(data)
+      while let nl = errBuffer.firstIndex(of: 0x0A) {
+        flushErr(errBuffer.subdata(in: errBuffer.startIndex..<errBuffer.index(after: nl)))
+        errBuffer.removeSubrange(errBuffer.startIndex...nl)
+      }
+      // A line with no end in sight is flushed anyway, so the buffer stays small.
+      if errBuffer.count > 65_536 { flushErr(errBuffer); errBuffer.removeAll() }
+    }
     p.terminationHandler = { proc in
       out.fileHandleForReading.readabilityHandler = nil
+      err.fileHandleForReading.readabilityHandler = nil
+      let ready = isReady()
       DispatchQueue.main.async {
         // stop() clears this handler first, so reaching here means the server died on its own.
         if !ready { onReady(.failure(PanelError("The panel server stopped during start-up (exit code \(proc.terminationStatus)).")))
@@ -234,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     let config = WKWebViewConfiguration()
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "edgeNative")
     config.websiteDataStore = .nonPersistent() // sessions end with the app; saved keys live in the Keychain
+    config.preferences.javaScriptCanOpenWindowsAutomatically = false
     webView = WKWebView(frame: .zero, configuration: config)
     webView.navigationDelegate = self
     webView.uiDelegate = self
@@ -339,10 +405,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
   }
 
   func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-    // Only the panel itself may use the bridge.
-    guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "127.0.0.1",
-          message.frameInfo.securityOrigin.port == server.port,
-          let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return replyHandler(nil, "Not allowed") }
+    // Only the panel itself may use the bridge, and only with the commands and arguments it knows.
+    let origin = message.frameInfo.securityOrigin
+    guard message.frameInfo.isMainFrame, origin.protocol == "http", origin.host == "127.0.0.1", origin.port == server.port,
+          let body = message.body as? [String: Any], let cmd = body["cmd"] as? String,
+          AppDelegate.validBridgeCall(cmd, body) else { return replyHandler(nil, "Not allowed") }
     if cmd == "copy" {
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString((body["text"] as? String) ?? "", forType: .string)
@@ -351,6 +418,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // Keychain calls can wait on a macOS permission prompt, so keep them off the main thread.
     let reply = { (value: Any?, error: String?) in DispatchQueue.main.async { replyHandler(value, error) } }
     keychainQueue.async { self.bridge(cmd, body, reply) }
+  }
+
+  /// Checks the command name and the type and size of every argument it uses.
+  static func validBridgeCall(_ cmd: String, _ body: [String: Any]) -> Bool {
+    func optionalString(_ key: String, max: Int) -> Bool {
+      guard let v = body[key] else { return true }
+      guard let s = v as? String else { return false }
+      return s.count <= max
+    }
+    func savedId(_ v: Any?) -> Bool {
+      guard let s = v as? String, s.count <= 64 else { return false }
+      return UUID(uuidString: s) != nil
+    }
+    switch cmd {
+    case "copy":
+      return optionalString("text", max: 1_000_000)
+    case "saved", "forgetCurrent":
+      return true
+    case "remember":
+      // Same shape the server accepts for a key; the page trims it before sending.
+      guard let key = body["apiKey"] as? String,
+            key.range(of: #"^[A-Za-z0-9_.~+/=-]{16,300}$"#, options: .regularExpression) != nil else { return false }
+      guard optionalString("name", max: 200) else { return false }
+      return !((body["name"] as? String) ?? "").unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    case "forget", "signin":
+      return savedId(body["id"])
+    default:
+      return false
+    }
   }
 
   /// Runs on keychainQueue.
@@ -397,9 +493,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("1", forHTTPHeaderField: "X-Panel")
+    req.setValue("http://127.0.0.1:\(server.port)", forHTTPHeaderField: "Origin")
+    req.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = try? JSONSerialization.data(withJSONObject: ["apiKey": saved.apiKey, "profileName": saved.name])
-    URLSession(configuration: .ephemeral).dataTask(with: req) { data, response, error in
+    req.timeoutInterval = 60
+    // The key goes straight to our own loopback server: no proxies, caches, stored cookies or redirects.
+    let config = URLSessionConfiguration.ephemeral
+    config.connectionProxyDictionary = [:]
+    config.urlCache = nil
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    session.dataTask(with: req) { data, response, error in
       if let error { return done(.failure(error)) }
       guard let http = response as? HTTPURLResponse else { return done(.failure(PanelError("No response from the panel server"))) }
       let json = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
@@ -430,16 +537,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
   // MARK: navigation, links and downloads
 
-  func isPanel(_ url: URL?) -> Bool { url?.host == "127.0.0.1" && url?.port == server.port }
+  func isPanel(_ url: URL?) -> Bool { url?.scheme?.lowercased() == "http" && url?.host == "127.0.0.1" && url?.port == server.port }
+
+  /// A blob: URL the panel's own page made (blob:http://127.0.0.1:<port>/<uuid>), such as "Save as file".
+  func isPanelBlob(_ url: URL) -> Bool {
+    let s = url.absoluteString
+    guard s.lowercased().hasPrefix("blob:") else { return false }
+    return isPanel(URL(string: String(s.dropFirst(5))))
+  }
+
+  /// Only plain web links ever leave the app, and only to the default browser.
+  func openExternal(_ url: URL) {
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+          let host = url.host, !host.isEmpty, !isPanel(url) else { return }
+    NSWorkspace.shared.open(url)
+  }
 
   func webView(_ w: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { return decisionHandler(.cancel) }
-    if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return decisionHandler(action.shouldPerformDownload ? .download : .allow) }
-    if !isPanel(url) {
-      if ["http", "https", "mailto"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
-      return decisionHandler(.cancel)
-    }
-    decisionHandler(action.shouldPerformDownload ? .download : .allow)
+    // The window shows the panel and nothing else.
+    if isPanel(url) { return decisionHandler(action.shouldPerformDownload ? .download : .allow) }
+    // Files the page builds itself download only from the panel's own blob: URLs.
+    if action.shouldPerformDownload && isPanelBlob(url) { return decisionHandler(.download) }
+    // A link the user clicked in the panel opens in the browser; anything else is dropped.
+    // target=_blank links arrive here with no target frame, before createWebViewWith, so
+    // cancelling them here and opening them in the browser keeps them working.
+    let mainOrNew = action.targetFrame == nil || action.targetFrame?.isMainFrame == true
+    if mainOrNew, action.navigationType == .linkActivated, isPanel(w.url) { openExternal(url) }
+    decisionHandler(.cancel)
   }
 
   func webView(_ w: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -469,9 +594,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     NSAlert(error: error).beginSheetModal(for: window)
   }
 
-  // target=_blank and window.open go to the default browser.
+  // target=_blank and window.open never open a window here: a link the user clicked goes to the
+  // default browser, and a script's window.open is refused.
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-    if let url = action.request.url, !isPanel(url) { NSWorkspace.shared.open(url) }
+    if let url = action.request.url, action.navigationType == .linkActivated, isPanel(w.url) { openExternal(url) }
     return nil
   }
 

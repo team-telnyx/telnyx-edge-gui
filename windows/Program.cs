@@ -7,6 +7,7 @@
 //   TelnyxEdge.exe                start the app
 //   TelnyxEdge.exe --smoke-test   start the server, check it answers, exit (0 = ok); used by CI
 
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace TelnyxEdge;
@@ -24,9 +25,17 @@ static class App
 
     public static void Log(string line)
     {
-        try { lock (logLock) File.AppendAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}"); }
+        try { lock (logLock) File.AppendAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {Redact(line)}{Environment.NewLine}"); }
         catch { /* logging must never break the app */ }
     }
+
+    // Telnyx API keys, Bearer tokens and apiKey/api_key fields.
+    static readonly Regex Secrets = new(
+        @"KEY[0-9A-F]{32}\w*|(?<=\bBearer\s+)[^\s""',;]+|(?<=\bapi_?key[""']?\s*[:=]\s*[""']?)[^\s""',;&}]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// Removes anything that looks like a key, so it never reaches the log or the page.
+    public static string Redact(string text) => Secrets.Replace(text, "[redacted]");
 
     public static bool SystemUsesDarkMode()
     {
@@ -55,7 +64,7 @@ static class App
         {
             using var server = new PanelServer();
             await server.StartAsync();
-            using var http = new HttpClient();
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
             var page = await http.GetAsync(server.Base);
             var me = await http.GetAsync(new Uri(server.Base, "auth/me"));
             // Round-trip a Credential Manager entry (set EDGE_CP_CREDENTIAL_PREFIX to keep it apart from real ones).
