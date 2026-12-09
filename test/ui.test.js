@@ -8,9 +8,24 @@ const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 // Comments may name the banned APIs (to say they are not used); code may not.
 const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
 
-test('app.js never parses strings as HTML', () => {
-  const banned = [/\.innerHTML\b/, /\.outerHTML\b/, /\binsertAdjacentHTML\b/, /\bdocument\.write(ln)?\b/, /\bDOMParser\b/];
-  for (const re of banned) assert.doesNotMatch(code, re, `app.js matches ${re}`);
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+const accessCode = stripComments(readFileSync(new URL('../public/access.js', import.meta.url), 'utf8'));
+
+test('app.js and access.js never parse strings as HTML or write style attributes', () => {
+  // The CSP (Trusted Types, style-src 'self') would block these at run time.
+  const banned = [/\.innerHTML\b/, /\.outerHTML\b/, /\binsertAdjacentHTML\b/, /\bdocument\.write(ln)?\b/, /\bDOMParser\b/, /setAttribute\(\s*['"]style['"]/, /\beval\(/, /\bnew Function\b/];
+  for (const [name, src] of [['app.js', code], ['access.js', accessCode]]) {
+    for (const re of banned) assert.doesNotMatch(src, re, `${name} matches ${re}`);
+  }
+});
+
+test('the Access & networking tab and the Networks page are wired in', async () => {
+  const { TABS } = await import('../public/help.js');
+  const { ACCESS_TAB } = await import('../public/access.js');
+  assert.ok(TABS.functions.some(([k, label]) => k === ACCESS_TAB[0] && label === ACCESS_TAB[1]), 'TABS.functions lists ACCESS_TAB');
+  assert.ok(NAV.some((g) => g.items.some(([r]) => r === 'networks')), 'Networks is in the sidebar');
+  assert.match(code, /FUNCTION_TABS\.push\(\{\s*key: ACCESS_TAB\[0\]/);
+  assert.match(code, /PAGES\.networks = /);
 });
 
 test('every sidebar icon exists in ICONS', () => {

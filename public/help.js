@@ -12,7 +12,7 @@ const DOCS = 'https://developers.telnyx.com/docs/edge-compute';
 export const NAV = [
   { group: null, items: [['', 'Overview', 'home']] },
   { group: 'Compute', items: [['functions', 'Functions', 'fn'], ['actors', 'Actors', 'actor'], ['regions', 'Regions', 'map']] },
-  { group: 'Configuration', items: [['secrets', 'Secrets', 'lock'], ['bindings', 'API key bindings', 'link'], ['domains', 'Custom domains', 'globe']] },
+  { group: 'Configuration', items: [['secrets', 'Secrets', 'lock'], ['bindings', 'API key bindings', 'link'], ['domains', 'Custom domains', 'globe'], ['networks', 'Networks', 'net']] },
   { group: 'Storage', items: [['sqldbs', 'SQL databases', 'db'], ['kvs', 'KV namespaces', 'kv'], ['cloudfs', 'CloudFS filesystems', 'folder']] },
   { group: 'Tools', items: [['explorer', 'API explorer', 'terminal'], ['jobs', 'Background jobs', 'jobs']] },
   { group: 'Account', items: [['profiles', 'Profiles', 'users']] },
@@ -24,7 +24,7 @@ export const NAV = [
  * Function tabs added at run time (see FUNCTION_TABS in app.js) go before Raw JSON.
  */
 export const TABS = {
-  functions: [['', 'Overview'], ['metrics', 'Metrics'], ['revisions', 'Revisions'], ['logs', 'Logs'], ['regions', 'Regions'], ['settings', 'Log export'], ['raw', 'Raw JSON']],
+  functions: [['', 'Overview'], ['metrics', 'Metrics'], ['revisions', 'Revisions'], ['logs', 'Logs'], ['regions', 'Regions'], ['settings', 'Log export'], ['access', 'Access & networking'], ['raw', 'Raw JSON']],
   actors: [['', 'Overview'], ['raw', 'Raw JSON']],
   secrets: [['', 'Overview'], ['raw', 'Raw JSON']],
   bindings: [['', 'Overview'], ['raw', 'Raw JSON']],
@@ -45,6 +45,7 @@ export const TOPICS = {
   sqldbs: { scope: 'SQLite-compatible SQL databases that functions use through a binding.', doc: ['SQL databases', `${DOCS}/sqldb`] },
   kvs: { scope: 'Key-value namespaces: fast, globally readable storage that functions use through a binding.', doc: ['KV storage', `${DOCS}/kv`] },
   cloudfs: { scope: 'CloudFS filesystems (beta): shared POSIX filesystems you mount with JuiceFS. Data lives in an S3 bucket, metadata in a PostgreSQL database.', doc: ['Edge Compute overview', `${DOCS}/overview`] },
+  networks: { scope: 'Private networking: Networks, WireGuard Interfaces, peers and DNS servers that functions join to reach private hosts or to be reached privately.', doc: ['Private Ingress', `${DOCS}/private-ingress`] },
   explorer: { scope: 'Send raw requests to the Edge REST API with the active profile’s key.', doc: ['Telnyx API reference', 'https://developers.telnyx.com/api-reference'] },
   jobs: { scope: 'Background work started from this panel in this session, such as copying a database.', doc: null },
   profiles: { scope: 'Named Telnyx API keys stored in your encrypted vault. Switch between accounts from the sidebar.', doc: ['API keys and authentication', 'https://developers.telnyx.com/docs/development/api-fundamentals/authentication'] },
@@ -154,6 +155,14 @@ export const HELP = {
     ['Runtime · Request logs', 'Which of the two log streams to export.'],
     ['Stop exporting', 'Removes the destination. Logs stay readable in the Logs tab.'],
   ]]] },
+  'functions/detail/access': {
+    sections: [['Access & networking', [
+      ['Public access', 'Whether the public URL answers. `private = true` in func.toml turns it off at the next ship; it then answers 404. Telnyx does not report this setting on every function.'],
+      ['Private Ingress', 'With a network binding that has `ingress = true`, hosts on the Network request the function by its private name over HTTP on port 80. Shows the status, private name and ingress address.'],
+      ['Network bindings', 'Bindings that join the function to a WireGuard Interface, so `env.<NAME>.fetch()` reaches hosts on the Network.'],
+      ['Set up in func.toml', 'These settings cannot be changed through the Telnyx API. Pick the options, copy the lines into func.toml and run `telnyx-edge ship`.'],
+    ]]],
+  },
   'functions/detail/raw': rawTab('The function record, its revisions, its log export destination, its latest metrics and the last ship inspection, as returned by the API.'),
 
   actors: {
@@ -341,6 +350,20 @@ export const HELP = {
   },
   'cloudfs/detail/raw': rawTab('The filesystem record, as returned by the API.'),
 
+  networks: {
+    sections: [
+      ['On this page', [
+        ['Networks', 'Your private address spaces at Telnyx. Each one is isolated from the others. Click a row to open it.'],
+        ['New Network', 'Creates an empty Network. It is free; the interfaces, DNS servers and ingress added to it are billed monthly.'],
+      ]],
+      ['On a Network', [
+        ['WireGuard Interfaces', 'One per region. Devices join as peers, and a function joins through a `[network.<NAME>]` binding in func.toml with the interface id (not the Network id).'],
+        ['Peers', '**Add peer** creates a device and shows its wg-quick configuration once, with the private key filled in. Save it then: Telnyx does not keep the key. **Config** shows the template without the key.'],
+        ['DNS servers', 'Answer the private names of functions (`*.private.telnyxcompute.com`) for hosts on the Network. Create one in a region where the Network has an interface.'],
+        ['Delete', 'Asks you to confirm; Networks and WireGuard Interfaces ask you to type their name. A Network with interfaces cannot be deleted: remove them first.'],
+      ]],
+    ],
+  },
   explorer: {
     sections: [['On this page', [
       ['Method · Path', 'Any Edge endpoint under `/v2/compute/…` or `/v2/storage/…`. Replace `{id}` with a real ID.'],

@@ -72,6 +72,8 @@ function h(tag, attrs = {}, ...children) {
     if (k === 'class') el.className = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+    // Links go only to http(s), in-page routes or the panel itself.
+    else if (k === 'href') el.setAttribute(k, /^(https?:\/\/|#|\/(?!\/))/i.test(String(v)) ? String(v) : '#');
     else el.setAttribute(k, v === true ? '' : String(v));
   }
   for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
