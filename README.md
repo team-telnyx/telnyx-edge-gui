@@ -17,7 +17,7 @@
 ![WebView2](https://img.shields.io/badge/Windows%20UI-WebView2-0078D4)
 ![No npm dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen)
 
-A desktop app for managing **Telnyx Edge Compute**: functions, SQL databases, KV namespaces, secrets, API key bindings, custom domains and actors. You can switch between several Telnyx accounts without signing in again each time.
+A desktop app for managing **Telnyx Edge Compute**: functions, actors, secrets, API key bindings, custom domains, SQL databases, KV namespaces and CloudFS filesystems. You can switch between several Telnyx accounts without signing in again each time.
 
 ![Telnyx Edge, Overview page (sample data)](docs/screenshot.png)
 
@@ -73,11 +73,24 @@ From then on, the app opens straight into the account you used last.
 - **Your vault.** Your profiles are stored in an encrypted *vault* on your computer. The key you signed in with is what unlocks it, so signing in with a different key opens a different vault with its own profiles.
 - **Saved sign-ins.** Keys you choose to remember are kept by your operating system, not by the app. On a Mac that's the **Keychain**. On Windows it's **Credential Manager**, under *Windows Credentials* as `TelnyxEdge/…`. When you sign out, the sign-in screen lists them so you can pick one.
 - **Everything stays on your computer.** The app runs a small private server that only your computer can reach. It talks directly to `api.telnyx.com` using the selected profile's key. The window only ever shows the last four characters of a key.
-- **Working with Edge objects.** Each object type has a page with a filterable list and actions to open, edit, duplicate and delete. Deleting a function, database or namespace asks you to type its name first. There's also:
+- **Finding your way.** The sidebar groups the pages the way you use them:
+
+  | Group | Pages |
+  |---|---|
+  | | **Overview**: counts, failures and recent changes, grouped like the sidebar |
+  | **Compute** | **Functions**, **Actors**, **Regions** |
+  | **Configuration** | **Secrets**, **API key bindings**, **Custom domains** |
+  | **Storage** | **SQL databases**, **KV namespaces**, **CloudFS filesystems** |
+  | **Tools** | **API explorer**, **Background jobs** |
+  | **Account** | **Profiles** |
+
+  Every page has the same layout: the title with its **?**, the page's buttons on the right, then the list or the object's tabs. The bar at the top shows where you are, for example *Production / Compute / Functions / hello / Logs*; click any part to go back to it.
+- **Working with Edge objects.** Each object type has a page with a filterable list and actions to open, edit, duplicate and delete. Deleting a function, database, namespace or filesystem asks you to type its name first. There's also:
   - an **SQL console**;
   - a **KV key browser**;
-  - **function metrics, logs and revisions**, with rollback;
+  - **function metrics, logs and revisions**, with rollback, and the **last ship** result: which stage failed and why;
   - the **region** each function is running in (see [Regions](#regions));
+  - **CloudFS filesystems** (beta): create, rename, delete and rotate the metadata token;
   - an **API explorer** for any `/v2/compute` or `/v2/storage` request.
 - **Help on every page.** Hover the **?** next to a page title for what the page is for and a link to the Telnyx docs. The **Help** column on the right explains everything on the current page and tab; collapse it with the button at its top.
 - **Links and downloads.** Links to other sites open in your browser. SQL exports ask where to save the file.
@@ -100,14 +113,24 @@ From then on, the app opens straight into the account you used last.
 
 ## Regions
 
-The **Functions** page has a **Region** column, and each function's overview has a **Region** card. They show where the function's requests actually ran, for example `us-east-2`.
+The **Regions** page (under **Compute**) shows every function with the regions its requests ran in, for example `us-east-2`. The **Functions** page has the same **Region** column, and each function has a **Regions** tab.
 
 - **Where it comes from.** Telnyx reports the region on each request, not on the function itself. The app reads the function's requests from the last 24 hours (up to 250 of them) and lists the regions it finds, busiest first. If there is more than one, each shows its share of those requests.
 - **`—` means no recent requests.** A function that served nothing in the last 24 hours has no region to show yet. Send it a request and refresh.
 - **`?` means the request logs couldn't be read** for that function.
 - **You can't choose the region.** Telnyx decides where functions run, and it doesn't accept a region when you create a function, an SQL database or a KV namespace. That's why the app has no region selector. SQL databases and KV namespaces show no region, because Telnyx doesn't report one for them.
-- **Regional URLs.** Telnyx Edge runs in `us-east-1` (Atlanta), `us-east-2` (New York), `us-west-1` (Los Angeles), `eu-west-1` (Amsterdam), `ap-southeast-2` (Sydney) and `me-central-1` (Abu Dhabi). A function at `<name>.telnyxcompute.com` can also be reached in one region at `<name>.<region>.telnyxcompute.com`. The function's overview lists these URLs. **Check** sends one request for `/` to each and shows which regions answer. A region where the function isn't deployed answers 404 and shows *not deployed*.
+- **Regional URLs.** Telnyx Edge runs in `us-east-1` (Atlanta), `us-east-2` (New York), `us-west-1` (Los Angeles), `eu-west-1` (Amsterdam), `ap-southeast-2` (Sydney) and `me-central-1` (Abu Dhabi). A function at `<name>.telnyxcompute.com` can also be reached in one region at `<name>.<region>.telnyxcompute.com`. The function's **Regions** tab lists these URLs. **Check**, there or on the **Regions** page, sends one request for `/` to each and shows which regions answer. A region where the function isn't deployed answers 404 and shows *not deployed*.
 - The column is filled in a moment after the list appears, and it's refreshed at most once a minute. The filter box matches regions too.
+
+## CloudFS filesystems
+
+CloudFS (beta) is a shared filesystem that functions and your own machines can mount with [JuiceFS](https://juicefs.com). Its files live in an S3 bucket and its metadata in a database reached through a *metadata URL*.
+
+- **Create** one from **Storage → CloudFS filesystems → New filesystem**, with a name and a region (`us-central-1`, `us-east-1` or `us-west-1`).
+- **Copy the token straight away.** Telnyx shows the metadata token, and the metadata URL that contains it, only once: right after you create the filesystem or rotate its token. The app shows them in a dialog with copy buttons and doesn't keep them.
+- **Rotate token** on a filesystem's page issues a new token. The old one stops working immediately.
+- **Needs format.** A filesystem marked `needs_format` must be formatted with `juicefs format` and its metadata URL before the first mount.
+- Telnyx refuses to delete a filesystem while it's provisioning or while its bucket still holds data.
 
 ## Updating
 
@@ -140,6 +163,7 @@ Removing the app keeps your profiles and saved keys, so reinstalling brings them
 | Windows: *The Microsoft Edge WebView2 Runtime is not installed* | It comes with Windows 11. On other systems, [install it from Microsoft](https://go.microsoft.com/fwlink/p/?LinkId=2124703). |
 | *The panel server stopped* | Quit and reopen the app. Your profiles are safe. If it keeps happening, send the developer the log. On Windows it's `%LOCALAPPDATA%\Telnyx Edge Control Panel\logs\app.log`. On a Mac, run `"/Applications/Telnyx Edge.app/Contents/MacOS/TelnyxEdge"` in Terminal and copy what it prints. |
 | A save or delete fails with a Telnyx error | The error message comes straight from Telnyx. Changes to Edge objects follow the request formats of the `telnyx-edge` CLI, and Telnyx may have changed them. You can send a corrected request from the **API explorer**. |
+| A function's last ship failed | Open the function's **Revisions** tab. **Last ship** shows the stage that failed, the reason and a log excerpt from Telnyx. |
 | A function's **Region** shows `—` | It served no requests in the last 24 hours, so there is nothing to read the region from. See [Regions](#regions). |
 | You're signed out after a while | Sessions end after 8 hours without use, or 24 hours in total. Pick your saved sign-in to continue. |
 

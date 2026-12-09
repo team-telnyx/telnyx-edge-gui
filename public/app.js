@@ -1,6 +1,9 @@
 // Telnyx Edge Control Panel — single-page UI, no build step.
+//
+// Every element is built with DOM APIs (h() below). Nothing from Telnyx, the
+// user or the URL is ever parsed as HTML: strings always become text nodes.
 
-import { HELP, TOPICS } from './help.js';
+import { HELP, NAV, TABS, TOPICS } from './help.js';
 
 const root = document.getElementById('root');
 
@@ -29,15 +32,66 @@ WIN_BRIDGE?.addEventListener('message', (e) => {
   if (p) { pendingNative.delete(m.id); m.error ? p.reject(new Error(m.error)) : p.resolve(m.value); return; }
   if (m.event) window.dispatchEvent(new CustomEvent('edge-native', { detail: m }));
 });
-const S = { me: null, overview: null, seq: 0, acts: {}, menuOpen: false, filter: '', version: '' };
+const S = { me: null, overview: null, seq: 0, menuOpen: false, filter: '', version: '' };
 
-// ---------- helpers ----------
+// ---------- element builder ----------
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const enc = encodeURIComponent;
 
+// Links may only point inside the panel or at http(s) addresses.
+const SAFE_URL = /^(https?:\/\/|#|\/(?!\/)|mailto:)/i;
+const safeUrl = (u) => (SAFE_URL.test(String(u ?? '')) ? String(u) : '#');
+// Set as properties, not attributes, so they reflect the live state.
+const PROPS = new Set(['value', 'checked', 'selected', 'disabled', 'multiple']);
+
+/** Flatten children: arrays nest, null/undefined/false/'' are dropped, everything else becomes a node or text. */
+const kids = (list) => list.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false && x !== '').map((x) => (x instanceof Node ? x : String(x)));
+
+/**
+ * Build an element: h('div.card.wide', { title: 'x', onclick: fn, data: { id } }, 'text', child, [more]).
+ * `props` is optional. Strings are always text, never HTML. `class` adds classes,
+ * `style` is an object, `data` fills dataset, `on<event>` adds a listener, and
+ * href/src only accept panel-relative or http(s) URLs.
+ */
+function h(tag, props, ...children) {
+  const [name, ...classes] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (classes.length) el.className = classes.join(' ');
+  if (props === null || props === undefined || typeof props !== 'object' || props instanceof Node || Array.isArray(props)) { children.unshift(props); props = {}; }
+  for (const [k, v] of Object.entries(props)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = [el.className, v].filter(Boolean).join(' ');
+    else if (k === 'style') Object.assign(el.style, v);
+    else if (k === 'data') for (const [dk, dv] of Object.entries(v)) { if (dv !== null && dv !== undefined) el.dataset[dk] = String(dv); }
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'href' || k === 'src') el.setAttribute(k, safeUrl(v));
+    else if (PROPS.has(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  el.append(...kids(children));
+  return el;
+}
+
+/** A new element whose content is set as text or child nodes, never parsed as HTML. */
+const node = (tag, cls = '', content = '') => h(tag, { class: cls || null }, content);
+
+/** Replace an element's content with nodes or text. */
+const fill = (el, ...children) => { el.replaceChildren(...kids(children)); return el; };
+
+/** Plain text with `code` and **bold** markers, built as text nodes so it never becomes HTML. */
+function helpText(s) {
+  const frag = document.createDocumentFragment();
+  for (const part of String(s ?? '').split(/(`[^`]+`|\*\*[^*]+\*\*)/)) {
+    if (/^`.+`$/.test(part)) frag.append(node('code', '', part.slice(1, -1)));
+    else if (/^\*\*.+\*\*$/.test(part)) frag.append(node('b', '', part.slice(2, -2)));
+    else if (part) frag.append(part);
+  }
+  return frag;
+}
+
+// Icon shapes: constant SVG element specs, built with createElementNS.
 const ICONS = {
   home: '<path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/>',
   fn: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
@@ -46,6 +100,7 @@ const ICONS = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  map: '<path d="m9 4-6 2v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
   actor: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/>',
   terminal: '<path d="m5 7 5 5-5 5M12 19h7"/>',
   users: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 8M22 21a7 7 0 0 0-5-6.7"/>',
@@ -68,14 +123,31 @@ const ICONS = {
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
 };
-const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const SVG = 'http://www.w3.org/2000/svg';
+function icon(n) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('class', 'i');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [, tag, attrs] of (ICONS[n] || '').matchAll(/<(\w+)([^>]*)\/>/g)) {
+    const shape = document.createElementNS(SVG, tag);
+    for (const [, k, v] of attrs.matchAll(/([\w-]+)="([^"]*)"/g)) shape.setAttribute(k, v);
+    svg.append(shape);
+  }
+  return svg;
+}
 
+// ---------- formatting ----------
+
+const dash = () => node('span', 'muted', '—');
 const fmtDate = (v) => {
-  if (!v) return '<span class="muted">—</span>';
+  if (!v) return dash();
   const d = new Date(v);
-  if (Number.isNaN(+d)) return esc(v);
-  return `<span title="${esc(d.toISOString())}">${esc(d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</span>`;
+  if (Number.isNaN(+d)) return String(v);
+  return h('span', { title: d.toISOString() }, d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 };
 const ago = (v) => {
   const t = new Date(v).getTime();
@@ -98,27 +170,41 @@ const statusClass = (s) => {
   s = String(s || '').toLowerCase();
   if (/fail|error|invalid|expired|rejected/.test(s)) return 'bad';
   if (/_ok$|^ok$|ready|active|success|verified|issued|deployed|valid/.test(s)) return 'ok';
-  if (/ing$|pending|queued|created|unverified|provision/.test(s)) return 'warn';
+  if (/ing$|pending|queued|created|unverified|provision|needs_/.test(s)) return 'warn';
   return '';
 };
-const chip = (s) => (s ? `<span class="chip ${statusClass(s)}">${esc(s)}</span>` : '<span class="muted">—</span>');
-const code = (s) => `<code class="copy" data-copy="${esc(s)}" title="Click to copy">${esc(s)}</code>`;
+const chip = (s, cls = statusClass(s)) => (s ? node('span', `chip ${cls}`.trim(), String(s)) : dash());
+const plain = (s) => node('span', 'chip plain', String(s));
+const code = (s) => h('code.copy', { data: { copy: s }, title: 'Click to copy' }, String(s ?? ''));
+const mono = (s, cls = '') => node('span', `mono ${cls}`.trim(), String(s ?? ''));
 const httpsUrl = (u) => (u ? (/^https?:\/\//.test(u) ? u : `https://${u}`) : '');
+/** A link that opens outside the panel, in the browser. */
+const extLink = (href, label, props = {}) => h('a', { href, target: '_blank', rel: 'noopener noreferrer', ...props }, label);
 
-function jsonHtml(v) {
+/** JSON, pretty printed and colored, built from text nodes. */
+function jsonBlock(v) {
   const text = JSON.stringify(v, null, 2) ?? 'null';
-  return esc(text).replace(/(&quot;(?:[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/g, (m, str, colon, lit, num) => {
-    if (str) return colon ? `<span class="k">${str}</span>${colon}` : `<span class="s">${str}</span>`;
-    if (lit) return `<span class="b">${lit}</span>`;
-    return `<span class="n">${num}</span>`;
-  });
+  const pre = h('pre.code.json');
+  const re = /("(?:[^"\\]|\\.)*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  let at = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > at) pre.append(text.slice(at, m.index));
+    const [all, str, colon, lit] = m;
+    if (str) pre.append(node('span', colon ? 'k' : 's', str), colon || '');
+    else pre.append(node('span', lit ? 'b' : 'n', all));
+    at = m.index + all.length;
+  }
+  pre.append(text.slice(at));
+  return pre;
 }
-const jsonBlock = (v) => `<pre class="code json">${jsonHtml(v)}</pre>`;
+
+const spinner = () => node('span', 'spinner');
+const loading = () => h('div.loading', spinner());
+const empty = (...msg) => h('div.empty', ...msg);
+const note = (msg, cls = 'bad') => node('div', `note ${cls}`, msg);
 
 function toast(msg, bad = false) {
-  const el = document.createElement('div');
-  el.className = `toast${bad ? ' bad' : ''}`;
-  el.textContent = msg;
+  const el = node('div', `toast${bad ? ' bad' : ''}`, String(msg));
   $('#toasts').append(el);
   setTimeout(() => el.remove(), bad ? 7000 : 3500);
 }
@@ -137,57 +223,65 @@ async function api(method, path, body, { text = false } = {}) {
   return data;
 }
 
-// Global delegated click handling: [data-act] → S.acts[name], [data-copy] → clipboard.
+// Delegated clicks: [data-copy] copies, a row with [data-href] opens, a click elsewhere closes the profile menu.
 document.addEventListener('click', (e) => {
   const copyEl = e.target.closest('[data-copy]');
   if (copyEl) { (NATIVE ? native('copy', { text: copyEl.dataset.copy }) : navigator.clipboard?.writeText(copyEl.dataset.copy))?.then(() => toast('Copied')); return; }
-  const actEl = e.target.closest('[data-act]');
-  if (actEl && S.acts[actEl.dataset.act]) { e.preventDefault(); e.stopPropagation(); S.acts[actEl.dataset.act](actEl, e); return; }
   const rowEl = e.target.closest('tr[data-href]');
-  if (rowEl && !e.target.closest('a,button,input')) location.hash = rowEl.dataset.href;
-  if (S.menuOpen && !e.target.closest('.profile-switch')) { S.menuOpen = false; $('.menu')?.remove(); }
+  if (rowEl && !e.target.closest('a,button,input,select')) location.hash = rowEl.dataset.href;
+  if (S.menuOpen && !e.target.closest('.profile-switch')) closeMenu();
 });
-const acts = (map) => Object.assign(S.acts, map);
+
+/** A button: btn('Save', onClick, { cls: 'primary', icon: 'check' }). */
+function btn(label, onclick, { cls = '', ic = null, title = null, type = 'button', ...rest } = {}) {
+  return h('button', { class: `btn ${cls}`.trim(), type, title, onclick: onclick && ((e) => { e.preventDefault(); e.stopPropagation(); onclick(e.currentTarget, e); }), ...rest }, ic && icon(ic), label);
+}
+function iconBtn(ic, title, onclick, cls = '') {
+  return h('button', { class: `iconbtn ${cls}`.trim(), type: 'button', title, 'aria-label': title, onclick: (e) => { e.preventDefault(); e.stopPropagation(); onclick(e.currentTarget, e); } }, icon(ic));
+}
 
 // ---------- dialogs ----------
 
-function fieldHtml(f) {
+function fieldEl(f) {
   const id = `f_${f.name}`;
-  const req = f.required ? ' required' : '';
-  const ph = f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : '';
-  const hint = f.hint ? `<span class="hint">${f.hint}</span>` : '';
-  if (f.type === 'checkbox') return `<label class="check"><input type="checkbox" name="${f.name}" id="${id}"${f.value ? ' checked' : ''}> ${esc(f.label)}</label>${f.hint ? `<div class="muted small">${f.hint}</div>` : ''}`;
-  if (f.type === 'select') return `<label class="field">${esc(f.label)}<select name="${f.name}" id="${id}"${req}>${f.options.map((o) => `<option value="${esc(o.value)}"${o.value === f.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>${hint}</label>`;
-  if (f.type === 'textarea' || f.type === 'json') return `<label class="field">${esc(f.label)}<textarea name="${f.name}" id="${id}" rows="${f.rows || 6}" class="${f.type === 'json' || f.mono ? 'mono' : ''}"${ph}${req} spellcheck="false">${esc(f.type === 'json' && typeof f.value === 'object' ? JSON.stringify(f.value, null, 2) : f.value ?? '')}</textarea>${hint}</label>`;
-  if (f.type === 'color') return `<div class="field"><span>${esc(f.label)}</span><div class="swatches">${f.options.map((c) => `<button type="button" data-swatch="${c}" class="${c === f.value ? 'on' : ''}" style="background:${c}" aria-label="${c}"></button>`).join('')}</div><input type="hidden" name="${f.name}" value="${esc(f.value)}"></div>`;
-  if (f.type === 'html') return f.html;
-  return `<label class="field">${esc(f.label)}<input type="${f.type || 'text'}" name="${f.name}" id="${id}" value="${esc(f.value ?? '')}"${ph}${req} autocomplete="off" spellcheck="false" class="${f.mono ? 'mono' : ''}">${hint}</label>`;
+  const hint = f.hint ? node('span', 'hint', helpText(f.hint)) : null;
+  const common = { name: f.name, id, required: !!f.required, placeholder: f.placeholder || null };
+  if (f.type === 'checkbox') return [h('label.check', h('input', { type: 'checkbox', name: f.name, id, checked: !!f.value }), ` ${f.label}`), f.hint ? node('div', 'muted small', helpText(f.hint)) : null];
+  if (f.type === 'select') return h('label.field', f.label, h('select', common, f.options.map((o) => h('option', { value: o.value, selected: o.value === f.value || !!o.selected }, o.label))), hint);
+  if (f.type === 'textarea' || f.type === 'json') {
+    const value = f.type === 'json' && typeof f.value === 'object' ? JSON.stringify(f.value, null, 2) : f.value ?? '';
+    return h('label.field', f.label, h('textarea', { ...common, rows: f.rows || 6, class: f.type === 'json' || f.mono ? 'mono' : null, spellcheck: 'false', value }), hint);
+  }
+  if (f.type === 'color') {
+    const input = h('input', { type: 'hidden', name: f.name, value: f.value });
+    const swatches = f.options.map((c) => h('button', { type: 'button', class: c === f.value ? 'on' : null, 'aria-label': c, style: { background: c } }));
+    swatches.forEach((b, i) => b.addEventListener('click', () => { swatches.forEach((x) => x.classList.toggle('on', x === b)); input.value = f.options[i]; }));
+    return h('div.field', node('span', '', f.label), h('div.swatches', swatches), input);
+  }
+  if (f.type === 'node') return f.node;
+  return h('label.field', f.label, h('input', { ...common, type: f.type || 'text', value: f.value ?? '', autocomplete: 'off', spellcheck: 'false', class: f.mono ? 'mono' : null }), hint);
 }
 
 /**
- * Show a form dialog. `onSubmit(values)` may throw to keep the dialog open with
- * the error shown; its return value resolves the promise.
+ * Show a form dialog. `body` is text or nodes. `onSubmit(values)` may throw to keep
+ * the dialog open with the error shown; its return value resolves the promise.
  */
-function dialog({ title, fields = [], body = '', submit = 'Save', danger = false, wide = false, onSubmit, cancel = 'Cancel', onOpen }) {
+function dialog({ title, fields = [], body = null, submit = 'Save', danger = false, wide = false, onSubmit, cancel = 'Cancel', onOpen }) {
   return new Promise((resolve) => {
-    const bd = document.createElement('div');
-    bd.className = 'backdrop';
-    bd.innerHTML = `<form class="dialog${wide ? ' wide' : ''}" novalidate>
-      <div class="hd"><h2>${esc(title)}</h2><button type="button" class="iconbtn" data-close aria-label="Close">${icon('x')}</button></div>
-      <div class="bd">${body}${fields.map(fieldHtml).join('')}</div>
-      <div class="ft"><span class="err"></span>${cancel ? `<button type="button" class="btn" data-close>${esc(cancel)}</button>` : ''}${submit ? `<button type="submit" class="btn ${danger ? 'danger solid' : 'primary'}">${esc(submit)}</button>` : ''}</div>
-    </form>`;
+    const err = node('span', 'err');
+    const submitBtn = submit ? h('button', { type: 'submit', class: `btn ${danger ? 'danger solid' : 'primary'}` }, submit) : null;
+    const closeBtns = [];
+    const form = h('form', { class: `dialog${wide ? ' wide' : ''}`, novalidate: true },
+      h('div.hd', h('h2', null, title), (closeBtns[0] = h('button.iconbtn', { type: 'button', 'aria-label': 'Close' }, icon('x')))),
+      h('div.bd', typeof body === 'string' ? node('p', '', body) : body, fields.map(fieldEl)),
+      h('div.ft', err, cancel ? (closeBtns[1] = h('button.btn', { type: 'button' }, cancel)) : null, submitBtn));
+    const bd = h('div.backdrop', form);
     document.body.append(bd);
-    const form = $('form', bd);
     const close = (v) => { bd.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(null); };
     document.addEventListener('keydown', onKey);
     bd.addEventListener('mousedown', (e) => { if (e.target === bd) close(null); });
-    $$('[data-close]', bd).forEach((b) => b.addEventListener('click', () => close(null)));
-    $$('[data-swatch]', bd).forEach((b) => b.addEventListener('click', () => {
-      $$('[data-swatch]', bd).forEach((x) => x.classList.toggle('on', x === b));
-      b.closest('.field').querySelector('input').value = b.dataset.swatch;
-    }));
+    closeBtns.filter(Boolean).forEach((b) => b.addEventListener('click', () => close(null)));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const values = {};
@@ -198,38 +292,37 @@ function dialog({ title, fields = [], body = '', submit = 'Save', danger = false
         else if (f.type === 'json') {
           const raw = el.value.trim();
           if (!raw) values[f.name] = undefined;
-          else { try { values[f.name] = JSON.parse(raw); } catch { $('.err', bd).textContent = `${f.label}: not valid JSON`; return; } }
+          else { try { values[f.name] = JSON.parse(raw); } catch { err.textContent = `${f.label}: not valid JSON`; return; } }
         } else values[f.name] = el.value;
-        if (f.required && !values[f.name]) { $('.err', bd).textContent = `${f.label} is required`; el.focus(); return; }
+        if (f.required && !values[f.name]) { err.textContent = `${f.label} is required`; el.focus?.(); return; }
       }
-      const btn = $('button[type=submit]', bd);
-      btn.disabled = true;
-      $('.err', bd).innerHTML = '<span class="spinner"></span>';
+      if (submitBtn) submitBtn.disabled = true;
+      fill(err, spinner());
       try {
         const out = onSubmit ? await onSubmit(values, form) : values;
         close(out === undefined ? values : out);
-      } catch (err) {
-        $('.err', bd).textContent = err.message;
-        btn.disabled = false;
+      } catch (ex) {
+        err.textContent = ex.message;
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
     onOpen?.(bd, close);
-    (form.querySelector('input:not([type=hidden]),textarea,select') || btn0(bd))?.focus();
+    (form.querySelector('input:not([type=hidden]),textarea,select') || submitBtn)?.focus();
   });
 }
-const btn0 = (bd) => $('button[type=submit]', bd);
 
-function confirmDanger({ title, message, name, action = 'Delete', onConfirm }) {
+/** Confirm a destructive action. `message` is text or nodes; with `name`, the user types it to confirm. */
+function confirmDanger({ title, message, name, action = 'Delete', fields = [], onConfirm }) {
   const typed = !!name;
   return dialog({
     title,
-    body: `<p>${message}</p>${typed ? `<p class="muted small">Type <b>${esc(name)}</b> to confirm.</p>` : ''}`,
-    fields: typed ? [{ name: 'confirm', label: 'Name', placeholder: name }] : [],
+    body: [h('p', null, message), typed ? h('p.muted.small', 'Type ', node('b', '', name), ' to confirm.') : null],
+    fields: [...fields, ...(typed ? [{ name: 'confirm', label: 'Name', placeholder: name }] : [])],
     submit: action,
     danger: true,
     onSubmit: async (v) => {
       if (typed && v.confirm !== name) throw new Error('The name does not match');
-      return (await onConfirm()) ?? true;
+      return (await onConfirm(v)) ?? true;
     },
   });
 }
@@ -238,13 +331,25 @@ function confirmDanger({ title, message, name, action = 'Delete', onConfirm }) {
 
 const KIND = {
   functions: { title: 'Functions', one: 'function', icon: 'fn', desc: 'Serverless functions running on Telnyx Edge.', typed: true },
-  sqldbs: { title: 'SQL databases', one: 'SQL database', icon: 'db', desc: 'SQLite-compatible databases bound to functions.', typed: true },
-  kvs: { title: 'KV namespaces', one: 'KV namespace', icon: 'kv', desc: 'Key-value storage bound to functions.', typed: true },
+  actors: { title: 'Actors', one: 'actor type', icon: 'actor', desc: 'Account-scoped StatefulActor types and their instances.' },
   secrets: { title: 'Secrets', one: 'secret', icon: 'lock', desc: 'Encrypted environment values for your functions. Values are write-only.' },
   bindings: { title: 'API key bindings', one: 'binding', icon: 'link', desc: 'Telnyx API key bindings injected into functions.' },
   domains: { title: 'Custom domains', one: 'domain', icon: 'globe', desc: 'Your own hostnames routed to functions.' },
-  actors: { title: 'Actors', one: 'actor type', icon: 'actor', desc: 'Account-scoped StatefulActor types and their instances.' },
+  sqldbs: { title: 'SQL databases', one: 'SQL database', icon: 'db', desc: 'SQLite-compatible databases bound to functions.', typed: true },
+  kvs: { title: 'KV namespaces', one: 'KV namespace', icon: 'kv', desc: 'Key-value storage bound to functions.', typed: true },
+  cloudfs: { title: 'CloudFS filesystems', one: 'filesystem', icon: 'folder', desc: 'Shared POSIX filesystems backed by S3 storage. Beta.', typed: true },
 };
+
+const CLOUDFS_REGIONS = ['us-central-1', 'us-east-1', 'us-west-1'];
+
+/** Telnyx shows a CloudFS metadata token only when it is issued, so show it once with copy buttons. */
+function showMetaToken(item, title) {
+  return dialog({
+    title, wide: true, submit: null, cancel: 'Done',
+    body: [note('Copy these now: Telnyx never shows the token again. Anyone with the metadata URL can mount the filesystem.', 'warn'),
+      h('dl.kv', node('dt', '', 'Metadata token'), h('dd', null, code(item.meta_token)), node('dt', '', 'Metadata URL'), h('dd', null, code(item.meta_url || '')))],
+  });
+}
 
 async function listOf(kind, force = false) {
   return (await api('GET', `/api/${kind}${force ? '?refresh=1' : ''}`)).items;
@@ -259,7 +364,7 @@ async function openCreate(kind) {
   const k = KIND[kind];
   let fields;
   switch (kind) {
-    case 'functions': fields = [{ name: 'name', label: 'Function name', required: true, placeholder: 'my-function', hint: 'Creates the function record. Ship code to it with <code>telnyx-edge ship</code>. Telnyx chooses the region: it cannot be set yet.' }]; break;
+    case 'functions': fields = [{ name: 'name', label: 'Function name', required: true, placeholder: 'my-function', hint: 'Creates the function record. Ship code to it with `telnyx-edge ship`. Telnyx chooses the region: it cannot be set yet.' }]; break;
     case 'sqldbs': fields = [{ name: 'name', label: 'Database name', required: true, placeholder: 'my-db', hint: 'Provisioning can take several minutes.' }]; break;
     case 'kvs': fields = [{ name: 'name', label: 'Namespace name', required: true, placeholder: 'my-kv' }]; break;
     case 'secrets': fields = [
@@ -270,12 +375,17 @@ async function openCreate(kind) {
       { name: 'domain', label: 'Hostname', required: true, placeholder: 'api.example.com' },
       { name: 'function_id', label: 'Function', type: 'select', options: await functionOptions(), required: true },
     ]; break;
+    case 'cloudfs': fields = [
+      { name: 'name', label: 'Filesystem name', required: true, placeholder: 'shared-files', mono: true, hint: 'Lowercase letters, digits, `.`, `_` and `-`, up to 63 characters.' },
+      { name: 'region', label: 'Region', type: 'select', value: 'us-east-1', options: CLOUDFS_REGIONS.map((r) => ({ value: r, label: r })), required: true },
+    ]; break;
     case 'bindings': fields = [
-      { name: 'raw', label: 'Binding (JSON body)', type: 'json', rows: 8, value: { binding_type: 'telnyx-sdk', env_name: 'TELNYX' }, hint: 'Sent as-is to <code>POST /v2/compute/bindings</code>.' },
+      { name: 'raw', label: 'Binding (JSON body)', type: 'json', rows: 8, value: { binding_type: 'telnyx-sdk', env_name: 'TELNYX' }, hint: 'Sent as-is to `POST /v2/compute/bindings`.' },
     ]; break;
     default: toast(`${k.title} are created by shipping a function.`, true); return;
   }
   const r = await dialog({ title: `New ${k.one}`, fields, submit: 'Create', onSubmit: (v) => api('POST', `/api/${kind}`, v) });
+  if (r?.item?.meta_token) await showMetaToken(r.item, 'Filesystem created');
   if (r?.item) { toast(`Created ${r.item._name || k.one}`); refreshCounts(); location.hash = r.item._id ? `#/${kind}/${enc(r.item._id)}` : `#/${kind}`; route(); }
 }
 
@@ -285,12 +395,13 @@ async function openEdit(kind, item) {
   switch (kind) {
     case 'functions': location.hash = `#/functions/${enc(item._id)}/settings`; return;
     case 'sqldbs':
-    case 'kvs': fields = [{ name: 'name', label: 'Name', value: item._name, required: true }]; title = `Rename ${k.one}`; break;
+    case 'kvs':
+    case 'cloudfs': fields = [{ name: 'name', label: 'Name', value: item._name, required: true }]; title = `Rename ${k.one}`; break;
     case 'secrets': fields = [{ name: 'secret_value', label: `New value for ${item._name}`, type: 'textarea', rows: 3, required: true, mono: true, hint: 'Functions pick up the new value on their next deploy.' }]; title = 'Update secret value'; break;
     case 'domains': fields = [{ name: 'function_id', label: 'Route to function', type: 'select', options: await functionOptions(item.function_id || item.func_id), value: item.function_id || item.func_id, required: true }]; break;
     case 'bindings': {
       const { _id, _name, record_type, binding_id, created_at, updated_at, status, ...rest } = item;
-      fields = [{ name: 'raw', label: 'Fields to change (JSON)', type: 'json', rows: 8, value: rest, hint: 'Sent as <code>PATCH /v2/compute/bindings/{id}</code>.' }];
+      fields = [{ name: 'raw', label: 'Fields to change (JSON)', type: 'json', rows: 8, value: rest, hint: 'Sent as `PATCH /v2/compute/bindings/{id}`.' }];
       break;
     }
     default: toast(`${k.title} cannot be edited here.`, true); return;
@@ -304,7 +415,7 @@ async function openDuplicate(kind, item) {
   let fields;
   const copyName = `${item._name}-copy`;
   switch (kind) {
-    case 'functions': fields = [{ name: 'name', label: 'New function name', value: copyName, required: true, hint: 'Creates a new function and copies its log export destination. Code and storage bindings come with <code>telnyx-edge ship</code>.' }]; break;
+    case 'functions': fields = [{ name: 'name', label: 'New function name', value: copyName, required: true, hint: 'Creates a new function and copies its log export destination. Code and storage bindings come with `telnyx-edge ship`.' }]; break;
     case 'sqldbs': fields = [
       { name: 'name', label: 'New database name', value: copyName, required: true },
       { name: 'withData', label: 'Copy rows too (not only the schema)', type: 'checkbox', value: true, hint: 'Runs in the background: the new database is provisioned first, which can take several minutes.' },
@@ -328,27 +439,32 @@ async function openDuplicate(kind, item) {
   if (!r) return;
   refreshCounts();
   if (r.job) return jobDialog(r.job);
-  if (r.notes?.length) await dialog({ title: 'Duplicated', body: `<ul>${r.notes.map((n) => `<li>${esc(n).replace(/`([^`]+)`/g, '<code>$1</code>')}</li>`).join('')}</ul>`, submit: 'Open', cancel: 'Close', onSubmit: () => { location.hash = `#/${kind}/${enc(r.item._id)}`; } });
+  if (r.notes?.length) await dialog({ title: 'Duplicated', body: h('ul', null, r.notes.map((n) => h('li', null, helpText(n)))), submit: 'Open', cancel: 'Close', onSubmit: () => { location.hash = `#/${kind}/${enc(r.item._id)}`; } });
   else { toast('Duplicated'); if (r.item?._id) location.hash = `#/${kind}/${enc(r.item._id)}`; }
   route();
 }
 
+const DELETE_NOTE = {
+  functions: 'The function stops serving traffic and its revisions are removed.',
+  sqldbs: 'All tables and rows are deleted. Export a .sql dump first if you need them.',
+  kvs: 'All keys and values in the namespace are deleted.',
+  secrets: 'Functions that read this secret will no longer get it on their next deploy.',
+  domains: 'Traffic to this hostname stops reaching the function.',
+  bindings: 'Functions using this binding lose their Telnyx API credentials.',
+  actors: 'Persisted actor instances of this type may be removed.',
+  cloudfs: 'The filesystem, its metadata and its files are deleted. Telnyx refuses while it is provisioning or while its bucket still holds data.',
+};
+// Only SQL databases can be deleted while functions still bind them.
+const FORCE_FIELD = { sqldbs: [{ name: 'force', label: 'Delete even if functions use it', type: 'checkbox', hint: 'Without this, Telnyx refuses while a function still binds the database.' }] };
+
 async function doDelete(kind, item, after) {
   const k = KIND[kind];
-  const extra = {
-    functions: 'The function stops serving traffic and its revisions are removed.',
-    sqldbs: 'All tables and rows are deleted. Export a .sql dump first if you need them.',
-    kvs: 'All keys and values in the namespace are deleted.',
-    secrets: 'Functions that read this secret will no longer get it on their next deploy.',
-    domains: 'Traffic to this hostname stops reaching the function.',
-    bindings: 'Functions using this binding lose their Telnyx API credentials.',
-    actors: 'Persisted actor instances of this type may be removed.',
-  }[kind] || '';
   const ok = await confirmDanger({
     title: `Delete ${k.one}`,
-    message: `Delete <b>${esc(item._name)}</b>? ${extra}`,
+    message: ['Delete ', node('b', '', item._name), `? ${DELETE_NOTE[kind] || ''}`],
     name: k.typed ? item._name : null,
-    onConfirm: () => api('DELETE', `/api/${kind}/${enc(item._id)}`),
+    fields: FORCE_FIELD[kind] || [],
+    onConfirm: (v) => api('DELETE', `/api/${kind}/${enc(item._id)}${v.force ? '?force=1' : ''}`),
   });
   if (!ok) return;
   toast(`Deleted ${item._name}`);
@@ -356,26 +472,27 @@ async function doDelete(kind, item, after) {
   if (after) after(); else { location.hash = `#/${kind}`; route(); }
 }
 
+const jobStatus = (s) => chip(s === 'done' ? 'done_ok' : s);
+
 async function jobDialog(id) {
   let timer;
+  const box = h('div.loading', spinner());
   await dialog({
     title: 'Background job',
-    body: '<div id="jobbody" class="loading"><span class="spinner"></span></div>',
+    body: box,
     submit: null,
     cancel: 'Close',
     wide: true,
-    onOpen: (bd) => {
+    onOpen: (bd, close) => {
       const tick = async () => {
         if (!document.body.contains(bd)) return;
-        const j = await api('GET', `/api/jobs/${id}`).catch((e) => ({ status: 'failed', error: e.message, log: [] }));
-        const body = $('#jobbody', bd);
-        if (!body) return;
-        body.className = '';
-        body.innerHTML = `<div class="row"><b>${esc(j.title || '')}</b> ${chip(j.status === 'done' ? 'done_ok' : j.status)}</div>
-          <pre class="code">${esc((j.log || []).map((l) => `${new Date(l.at).toLocaleTimeString()}  ${l.msg}`).join('\n') || 'Starting…')}</pre>
-          ${j.status === 'done' && j.result?.id ? `<a class="btn primary" href="#/${j.result.kind}/${enc(j.result.id)}">Open ${esc(j.result.name)}</a>` : ''}
-          ${j.error ? `<div class="note bad">${esc(j.error)}</div>` : ''}`;
-        $('a.btn', body)?.addEventListener('click', () => bd.querySelector('[data-close]').click());
+        const j = await api('GET', `/api/jobs/${enc(id)}`).catch((e) => ({ status: 'failed', error: e.message, log: [] }));
+        box.className = '';
+        fill(box,
+          h('div.row', node('b', '', j.title || ''), ' ', jobStatus(j.status)),
+          node('pre', 'code', (j.log || []).map((l) => `${new Date(l.at).toLocaleTimeString()}  ${l.msg}`).join('\n') || 'Starting…'),
+          j.status === 'done' && j.result?.id && KIND[j.result.kind] ? h('a.btn.primary', { href: `#/${j.result.kind}/${enc(j.result.id)}`, onclick: () => close(null) }, `Open ${j.result.name}`) : null,
+          j.error ? note(j.error) : null);
         if (j.status === 'running') timer = setTimeout(tick, 2000);
       };
       tick();
@@ -386,42 +503,33 @@ async function jobDialog(id) {
 
 // ---------- layout ----------
 
-const NAV = [
-  { group: null, items: [['', 'Overview', 'home']] },
-  { group: 'Compute', items: [['functions', 'Functions', 'fn'], ['actors', 'Actors', 'actor'], ['secrets', 'Secrets', 'lock'], ['bindings', 'API key bindings', 'link'], ['domains', 'Custom domains', 'globe']] },
-  { group: 'Storage', items: [['sqldbs', 'SQL databases', 'db'], ['kvs', 'KV namespaces', 'kv']] },
-  { group: 'Tools', items: [['explorer', 'API explorer', 'terminal'], ['jobs', 'Jobs', 'jobs'], ['profiles', 'Profiles', 'users']] },
-];
+// NAV (sidebar groups) and TABS (detail tabs) live in help.js, next to the help they need.
+const NAV_ITEM = new Map(NAV.flatMap((g) => g.items.map(([k, label, ic]) => [k, { group: g.group, label, icon: ic }])));
+const PAGE_TITLES = Object.fromEntries([...NAV_ITEM].map(([k, v]) => [k || 'overview', v.label]));
 
 const activeProfile = () => S.me?.profiles.find((p) => p.id === S.me.activeId) || null;
+const pdot = (color) => h('span.pdot', { style: { background: /^#[0-9a-f]{3,8}$/i.test(color || '') ? color : '#999' } });
 
 function renderShell() {
-  root.innerHTML = `<div class="app" id="app">
-    <aside class="nav">
-      <div class="brand"><img class="logo" src="telnyx-logo.svg" alt="Telnyx"><small><b>Edge</b> Control Panel</small></div>
-      <div class="profile-switch" id="pswitch"></div>
-      <nav id="navitems"></nav>
-      <div class="clock" id="clock" aria-label="Date and time"></div>
-      <div class="navfoot">
-        <span class="ellipsis" title="${esc(S.me.apiBase)}">API ${esc(S.me.apiBase.replace(/^https?:\/\//, ''))}</span>
-        <button class="btn sm" data-act="logout">${icon('logout')} Sign out</button>
-        ${versionLink()}
-      </div>
-    </aside>
-    <div class="main">
-      <header class="topbar">
-        <button class="iconbtn only-mobile" data-act="navtoggle" aria-label="Menu">${icon('menu')}</button>
-        <div class="crumbs" id="crumbs"></div>
-        <input type="search" class="search" id="filter" placeholder="Filter this page…  ( / )" autocomplete="off">
-        <button class="btn" data-act="refresh" title="Reload from Telnyx">${icon('refresh')} Refresh</button>
-      </header>
-      <div class="body">
-        <main class="content" id="content"></main>
-        <aside class="help" id="help" aria-label="Help"></aside>
-      </div>
-    </div>
-  </div>`;
-  $('#filter').addEventListener('input', (e) => { S.filter = e.target.value.toLowerCase(); applyFilter(); });
+  const filter = h('input', { type: 'search', class: 'search', id: 'filter', placeholder: 'Filter this page…  ( / )', autocomplete: 'off' });
+  filter.addEventListener('input', (e) => { S.filter = e.target.value.toLowerCase(); applyFilter(); });
+  fill(root, h('div.app', { id: 'app' },
+    h('aside.nav',
+      h('div.brand', h('img.logo', { src: 'telnyx-logo.svg', alt: 'Telnyx' }), h('small', node('b', '', 'Edge'), ' Control Panel')),
+      h('div.profile-switch', { id: 'pswitch' }),
+      h('nav', { id: 'navitems', 'aria-label': 'Main' }),
+      h('div.clock', { id: 'clock', 'aria-label': 'Date and time' }),
+      h('div.navfoot',
+        h('span.ellipsis', { title: S.me.apiBase }, `API ${S.me.apiBase.replace(/^https?:\/\//, '')}`),
+        btn('Sign out', logout, { cls: 'sm', ic: 'logout' }),
+        versionLink())),
+    h('div.main',
+      h('header.topbar',
+        iconBtn('menu', 'Menu', () => $('#app').classList.toggle('navopen'), 'only-mobile'),
+        h('div.crumbs', { id: 'crumbs' }),
+        filter,
+        btn('Refresh', async () => { await refreshCounts(true); route(true); }, { ic: 'refresh', title: 'Reload from Telnyx' })),
+      h('div.body', h('main.content', { id: 'content' }), h('aside.help', { id: 'help', 'aria-label': 'Help' })))));
   renderProfileSwitch();
   renderNav();
   tickClock();
@@ -429,9 +537,9 @@ function renderShell() {
 
 const RELEASES = 'https://github.com/team-telnyx/telnyx-edge-gui/releases';
 
-/** "Version 1.0.3", linked to that version's release notes. */
+/** "Version 1.1.0", linked to that version's release notes. */
 function versionLink() {
-  return S.version ? `<a class="version small" href="${RELEASES}/tag/v${enc(S.version)}" target="_blank" rel="noopener" title="What's in this version, and newer releases">Version ${esc(S.version)}</a>` : '';
+  return S.version ? extLink(`${RELEASES}/tag/v${enc(S.version)}`, `Version ${S.version}`, { class: 'version small', title: "What's in this version, and newer releases" }) : null;
 }
 
 // Sidebar clock: date on one line, time on the next.
@@ -439,7 +547,7 @@ function tickClock() {
   const el = $('#clock');
   if (!el) return;
   const now = new Date();
-  el.innerHTML = `<span>${esc(now.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</span><span>${esc(now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</span>`;
+  fill(el, node('span', '', now.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })), node('span', '', now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })));
 }
 setInterval(tickClock, 1000);
 
@@ -448,30 +556,10 @@ setInterval(tickClock, 1000);
 /** The "?" next to a page title: hover or focus shows the page's scope and its Telnyx docs page. */
 function helpTip(topic) {
   const t = TOPICS[topic];
-  if (!t) return '';
-  return `<span class="qhelp" tabindex="0" aria-label="About this page">?<span class="tip" role="tooltip"><span>${esc(t.scope)}${t.doc ? `<a href="${esc(t.doc[1])}" target="_blank" rel="noopener">${esc(t.doc[0])} ${icon('ext')}</a>` : ''}</span></span></span>`;
+  if (!t) return null;
+  return h('span.qhelp', { tabindex: '0', 'aria-label': 'About this page' }, '?',
+    h('span.tip', { role: 'tooltip' }, h('span', null, t.scope, t.doc ? extLink(t.doc[1], [`${t.doc[0]} `, icon('ext')]) : null)));
 }
-
-/** A new element whose content is set as text or child nodes, never parsed as HTML. */
-function node(tag, cls = '', content = '') {
-  const el = document.createElement(tag);
-  if (cls) el.className = cls;
-  el.append(content);
-  return el;
-}
-
-/** Help text is plain text with `code` and **bold** markers, built as text nodes so it never becomes HTML. */
-function helpText(s) {
-  const frag = document.createDocumentFragment();
-  for (const part of s.split(/(`[^`]+`|\*\*[^*]+\*\*)/)) {
-    if (/^`.+`$/.test(part)) frag.append(node('code', '', part.slice(1, -1)));
-    else if (/^\*\*.+\*\*$/.test(part)) frag.append(node('b', '', part.slice(2, -2)));
-    else if (part) frag.append(part);
-  }
-  return frag;
-}
-
-const PAGE_TITLES = { overview: 'Overview', explorer: 'API explorer', jobs: 'Jobs', profiles: 'Profiles' };
 
 /** Which HELP entry describes the page at `parts`: a list, a detail page, or one of its tabs. */
 function helpKey(parts) {
@@ -487,21 +575,19 @@ const helpOpen = () => {
   try { const v = localStorage.getItem('help'); if (v) return v === '1'; } catch { /* storage blocked */ }
   return window.innerWidth >= 1100;
 };
-
-const HELP_SHOW = `<button class="iconbtn" data-act="helptoggle" title="Show help" aria-expanded="false">${icon('help')}</button>`;
-const HELP_HEAD = `<b>${icon('help')} Help</b><button class="iconbtn" data-act="helptoggle" title="Hide help" aria-expanded="true">${icon('panel')}</button>`;
+const toggleHelp = () => { try { localStorage.setItem('help', helpOpen() ? '0' : '1'); } catch { /* storage blocked */ } renderHelp(helpKey(parseHash())); };
+const tabLabel = (topic, tab) => (tab === 'table' ? 'table' : (topic === 'functions' && FUNCTION_TABS.find((t) => t.key === tab)?.label) || TABS[topic]?.find(([k]) => k === tab)?.[1] || tab || 'details');
 
 function renderHelp(key) {
   const el = $('#help');
   if (!el) return;
   const open = helpOpen();
   el.classList.toggle('collapsed', !open);
-  if (!open) { el.innerHTML = HELP_SHOW; return; }
+  if (!open) { fill(el, h('button.iconbtn', { type: 'button', title: 'Show help', 'aria-expanded': 'false', onclick: toggleHelp }, icon('help'))); return; }
   const [topic, detail, tab] = key.split('/');
   const t = TOPICS[topic];
-  const head = node('div', 'helphd');
-  head.innerHTML = HELP_HEAD;
-  const body = node('div', 'helpbd', node('h4', '', `${KIND[topic]?.title || PAGE_TITLES[topic] || topic}${detail ? ` · ${tab === 'table' ? 'table' : tab || 'details'}` : ''}`));
+  const head = h('div.helphd', h('b', null, icon('help'), ' Help'), h('button.iconbtn', { type: 'button', title: 'Hide help', 'aria-expanded': 'true', onclick: toggleHelp }, icon('panel')));
+  const body = h('div.helpbd', node('h4', '', `${KIND[topic]?.title || PAGE_TITLES[topic] || topic}${detail ? ` · ${tabLabel(topic, tab)}` : ''}`));
   if (t) body.append(node('p', 'muted', t.scope));
   for (const [heading, items] of HELP[key]?.sections || []) {
     const dl = node('dl');
@@ -509,40 +595,57 @@ function renderHelp(key) {
     body.append(node('h5', '', heading), dl);
   }
   // Only links to the Telnyx docs, which open in the browser.
-  if (t?.doc && t.doc[1].startsWith('https://developers.telnyx.com/')) {
-    const a = node('a', 'btn sm', ` ${t.doc[0]}`);
-    Object.assign(a, { href: t.doc[1], target: '_blank', rel: 'noopener' });
-    a.insertAdjacentHTML('afterbegin', icon('ext'));
-    body.append(a);
-  }
+  if (t?.doc && t.doc[1].startsWith('https://developers.telnyx.com/')) body.append(extLink(t.doc[1], [icon('ext'), ` ${t.doc[0]}`], { class: 'btn sm' }));
   el.replaceChildren(head, body);
 }
+
+// ---------- sidebar ----------
 
 function renderProfileSwitch() {
   const p = activeProfile();
   const el = $('#pswitch');
   if (!el) return;
-  el.innerHTML = `<button class="profile-btn" data-act="pmenu" aria-haspopup="true">
-    <span class="pdot" style="background:${esc(p?.color || '#999')}"></span>
-    <span class="grow ellipsis"><span class="pname">${esc(p?.name || 'No profile')}</span><br><span class="phint">key ${esc(p?.keyHint || '')}</span></span>${icon('chevron')}</button>`;
+  fill(el, h('button.profile-btn', { type: 'button', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); toggleMenu(el); } },
+    pdot(p?.color),
+    h('span.grow.ellipsis', node('span', 'pname', p?.name || 'No profile'), h('br'), node('span', 'phint', `key ${p?.keyHint || ''}`)),
+    icon('chevron')));
+}
+
+function closeMenu() { S.menuOpen = false; $('.menu')?.remove(); }
+
+function toggleMenu(el) {
+  if (S.menuOpen) { closeMenu(); return; }
+  S.menuOpen = true;
+  const item = (children, onclick) => h('button', { type: 'button', onclick: (e) => { e.stopPropagation(); closeMenu(); onclick(); } }, children);
+  el.append(h('div.menu',
+    S.me.profiles.map((p) => item([pdot(p.color), node('span', 'grow ellipsis', p.name), node('span', 'muted small', p.keyHint), p.id === S.me.activeId ? icon('check') : null], () => switchProfile(p.id))),
+    h('hr'),
+    item([icon('plus'), ' Add profile…'], addProfile),
+    item([icon('users'), ' Manage profiles'], () => { location.hash = '#/profiles'; }),
+    item([icon('logout'), ' Sign out everywhere'], logoutAll)));
 }
 
 function renderNav() {
-  const hash = location.hash.replace(/^#\/?/, '');
-  const first = hash.split('/')[0];
+  const nav = $('#navitems');
+  if (!nav) return;
+  const first = location.hash.replace(/^#\/?/, '').split('/')[0];
   const c = S.overview?.counts || {};
   const bad = {};
   for (const a of S.overview?.attention || []) bad[a.kind] = (bad[a.kind] || 0) + 1;
-  $('#navitems').innerHTML = NAV.map((g) => `<div class="navgroup">${g.group ? `<div class="navhead">${g.group}</div>` : ''}${g.items.map(([k, label, ic]) => {
-    const n = c[k];
-    const count = k in c ? `<span class="count${bad[k] ? ' bad' : ''}" title="${bad[k] ? `${bad[k]} need attention` : ''}">${n ?? '!'}</span>` : '';
-    return `<a class="navitem${first === k ? ' on' : ''}" href="#/${k}">${icon(ic)} ${label}${count}</a>`;
-  }).join('')}</div>`).join('');
+  fill(nav, NAV.map((g) => h('div.navgroup', { role: 'group', 'aria-label': g.group || 'Overview' },
+    g.group ? node('div', 'navhead', g.group) : null,
+    g.items.map(([k, label, ic]) => h('a', { class: `navitem${first === k ? ' on' : ''}`, href: `#/${k}`, 'aria-current': first === k ? 'page' : null },
+      icon(ic), ` ${label}`,
+      k in c ? h('span', { class: `count${bad[k] ? ' bad' : ''}`, title: bad[k] ? `${bad[k]} need attention` : null }, String(c[k] ?? '!')) : null)))));
 }
 
-function setCrumbs(parts) {
+/** Breadcrumbs: profile / sidebar group / page / object / sub-page. `parts` are [label, href?] after the group. */
+function setCrumbs(parts, key = parseHash()[0] || '') {
   const p = activeProfile();
-  $('#crumbs').innerHTML = [`<span class="envtag"><span class="pdot" style="background:${esc(p?.color)}"></span>${esc(p?.name || '')}</span>`, ...parts.map((x, i) => (i === parts.length - 1 ? `<b>${esc(x[0])}</b>` : `<a href="${x[1]}">${esc(x[0])}</a>`))].join('<span class="sep">/</span>');
+  const group = NAV_ITEM.get(key)?.group;
+  const items = [h('span.envtag', pdot(p?.color), p?.name || ''), group ? node('span', 'muted', group) : null,
+    ...parts.map((x, i) => (i === parts.length - 1 || !x[1] ? node('b', '', x[0]) : h('a', { href: x[1] }, x[0])))].filter(Boolean);
+  fill($('#crumbs'), items.flatMap((x, i) => (i ? [node('span', 'sep', '/'), x] : [x])));
   document.title = `${parts.at(-1)?.[0] || 'Overview'} · Edge Control Panel`;
 }
 
@@ -558,36 +661,26 @@ async function refreshCounts(force = false) {
   } catch { /* shown on the page itself */ }
 }
 
-acts({
-  logout: async () => { await api('POST', '/auth/logout').catch(() => {}); S.me = null; S.overview = null; renderLogin(); },
-  refresh: async () => { await refreshCounts(true); route(true); },
-  navtoggle: () => $('#app').classList.toggle('navopen'),
-  helptoggle: () => { try { localStorage.setItem('help', helpOpen() ? '0' : '1'); } catch { /* storage blocked */ } renderHelp(helpKey(parseHash())); },
-  pmenu: (el) => {
-    if (S.menuOpen) { S.menuOpen = false; $('.menu')?.remove(); return; }
-    S.menuOpen = true;
-    const m = document.createElement('div');
-    m.className = 'menu';
-    m.innerHTML = `${S.me.profiles.map((p) => `<button data-act="pswitch" data-id="${p.id}"><span class="pdot" style="background:${esc(p.color)}"></span><span class="grow ellipsis">${esc(p.name)}</span><span class="muted small">${esc(p.keyHint)}</span>${p.id === S.me.activeId ? icon('check') : ''}</button>`).join('')}
-      <hr><button data-act="paddmenu">${icon('plus')} Add profile…</button><button data-act="pmanage">${icon('users')} Manage profiles</button>`;
-    el.parentElement.append(m);
-  },
-  pswitch: (el) => switchProfile(el.dataset.id),
-  paddmenu: () => { S.menuOpen = false; $('.menu')?.remove(); addProfile(); },
-  pmanage: () => { S.menuOpen = false; $('.menu')?.remove(); location.hash = '#/profiles'; },
-});
+async function logout() { await api('POST', '/auth/logout').catch(() => {}); S.me = null; S.overview = null; renderLogin(); }
+
+/** End every session of this vault, in every browser and app window. */
+async function logoutAll() {
+  const ok = await confirmDanger({ title: 'Sign out everywhere', message: 'Ends every browser and app window signed in to this vault, including this one. Your profiles stay.', action: 'Sign out everywhere', onConfirm: () => api('POST', '/auth/logout-all') });
+  if (!ok) return;
+  S.me = null; S.overview = null;
+  renderLogin('Signed out everywhere.');
+}
 
 async function switchProfile(id) {
-  S.menuOpen = false;
-  $('.menu')?.remove();
+  closeMenu();
   if (id === S.me.activeId) return;
-  S.me = await api('POST', `/api/profiles/${id}/activate`);
+  S.me = await api('POST', `/api/profiles/${enc(id)}/activate`);
   S.overview = null;
   renderProfileSwitch();
   toast(`Switched to ${activeProfile()?.name}`);
   // Object ids belong to one account, so leave any detail page.
   const first = location.hash.replace(/^#\/?/, '').split('/')[0];
-  if (!['', 'explorer', 'profiles', 'jobs'].includes(first) && location.hash.split('/').length > 2) location.hash = `#/${first}`;
+  if (KIND[first] && location.hash.split('/').length > 2) location.hash = `#/${first}`;
   refreshCounts();
   route();
 }
@@ -595,7 +688,7 @@ async function switchProfile(id) {
 async function addProfile() {
   const r = await dialog({
     title: 'Add profile',
-    body: '<p class="muted">A profile is a named Telnyx API key. The key is checked against Telnyx before it is saved, encrypted, in your vault.</p>',
+    body: node('p', 'muted', 'A profile is a named Telnyx API key. The key is checked against Telnyx before it is saved, encrypted, in your vault.'),
     fields: [
       { name: 'name', label: 'Profile name', required: true, placeholder: 'Production' },
       { name: 'apiKey', label: 'Telnyx API key', type: 'password', required: true, placeholder: 'KEY…', mono: true },
@@ -612,41 +705,95 @@ async function addProfile() {
   else { renderProfileSwitch(); route(); }
 }
 
+// ---------- page building blocks ----------
+
+/**
+ * The head every page shares: icon, title, ? help, an optional count or status
+ * chip, a one-line description and the page's action buttons on the right.
+ */
+function pageHead({ ic, title, topic, count = null, status = null, desc = null, actions = [] }) {
+  return h('div.pagehead',
+    h('div', h('h1', null, ic ? icon(ic) : null, ic ? ' ' : null, title, ' ', helpTip(topic), count !== null ? [' ', plain(count)] : null, status ? [' ', chip(status)] : null),
+      desc ? h('p', null, desc) : null),
+    actions.length ? h('div.actions', actions) : null);
+}
+
+/** A card: title, body and optional header extras (right-aligned). */
+function card(title, body, extra = null, { flush = false } = {}) {
+  const head = title === null && !extra ? null : h('div.hd', h('h3', null, title), extra ? h('div.hdx', extra) : null);
+  return h('div.card', head, h('div', { class: flush ? 'bd flush' : 'bd' }, body));
+}
+
+const tabs = (base, list, on) => h('nav.tabs', { 'aria-label': 'Sections' }, list.map(([k, label]) => h('a', { href: `${base}${k ? `/${k}` : ''}`, class: (on || '') === k ? 'on' : null, 'aria-current': (on || '') === k ? 'page' : null }, label)));
+
+/** A table: headers (text, or [text, class]), then rows { cells, href?, onclick?, text?, id? }. A cell is text, nodes, { v, cls } or a <td>. */
+function table(headers, rows, { cls = '' } = {}) {
+  return h('div.tablewrap', h('table', { class: `t ${cls}`.trim() },
+    headers ? h('thead', h('tr', headers.map((x) => (Array.isArray(x) ? h('th', { class: x[1] }, x[0]) : h('th', null, x))))) : null,
+    h('tbody', rows.map((r) => h('tr', { class: r.href || r.onclick ? 'link' : null, onclick: r.onclick && ((e) => { if (!e.target.closest('a,button,input,select')) r.onclick(e); }), data: { href: r.href, text: r.text, id: r.id } },
+      r.cells.map((c) => (c instanceof HTMLTableCellElement ? c : c && typeof c === 'object' && !(c instanceof Node) && !Array.isArray(c) && 'v' in c ? h('td', { class: c.cls }, c.v) : h('td', null, c))))))));
+}
+
+/** Telnyx's fields for one object, labelled, with dates, statuses, ids and URLs made readable. */
+function fieldsTable(item, skip = []) {
+  const hidden = new Set(['_id', '_name', 'record_type', ...skip]);
+  const rows = Object.entries(item).filter(([k]) => !hidden.has(k));
+  return h('dl.kv', rows.flatMap(([k, v]) => {
+    let val;
+    if (v === null || v === undefined || v === '') val = dash();
+    else if (typeof v === 'object') val = Array.isArray(v) && !v.length ? node('span', 'muted', 'none') : jsonBlock(v);
+    else if (/_at$/.test(k)) val = [fmtDate(v), ' ', node('span', 'muted small', ago(v))];
+    else if (/status$/.test(k)) val = chip(v);
+    else if (/(^|_)id$/.test(k)) val = code(v);
+    else if (k === 'invoke_url') val = extLink(httpsUrl(v), [String(v), ' ', icon('ext')]);
+    else val = String(v);
+    return [node('dt', '', k), h('dd', null, val)];
+  }));
+}
+
+function dataTable(columns, rows, { empty: none = 'No rows.' } = {}) {
+  if (!rows.length) return empty(none);
+  const cell = (v) => {
+    if (v === null || v === undefined) return node('span', 'muted', 'NULL');
+    if (typeof v === 'object') v = JSON.stringify(v);
+    const s = String(v);
+    return s.length > 160 ? h('span', { title: s.slice(0, 2000) }, `${s.slice(0, 160)}…`) : s;
+  };
+  return table(columns, rows.map((r) => ({ text: JSON.stringify(r).toLowerCase().slice(0, 4000), cells: columns.map((c) => ({ v: cell(r[c]), cls: 'mono small' })) })));
+}
+
 // ---------- router ----------
 
 const PAGES = {};
 
 function parseHash() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  return parts;
+  return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
 }
 
 async function route(force = false) {
   if (!S.me) return;
   const parts = parseHash();
   const seq = ++S.seq;
-  S.acts = Object.fromEntries(Object.entries(S.acts).filter(([k]) => GLOBAL_ACTS.has(k)));
   $('#app')?.classList.remove('navopen');
   renderNav();
   renderHelp(helpKey(parts));
   const content = $('#content');
-  content.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+  fill(content, loading());
   const first = parts[0] || '';
-  const page = first === '' ? PAGES.overview : KIND[first] ? (parts[1] ? PAGES[`${first}Detail`] || PAGES.genericDetail : PAGES.list) : PAGES[first];
-  if (!page) { content.innerHTML = '<div class="empty">Page not found.</div>'; setCrumbs([['Not found']]); return; }
+  const page = first === '' ? PAGES.overview : KIND[first] ? (parts[1] ? PAGES[`${first}Detail`] || PAGES.genericDetail : PAGES.list) : Object.hasOwn(PAGES, first) ? PAGES[first] : null;
+  if (!page) { fill(content, empty('Page not found.')); setCrumbs([['Not found']]); return; }
   try {
     await page({ parts, kind: first, id: parts[1], sub: parts[2], extra: parts[3], force, content, alive: () => seq === S.seq });
     if (seq === S.seq) applyFilter();
   } catch (e) {
     if (seq !== S.seq || e instanceof ApiError && e.message === 'Not signed in') return;
-    content.innerHTML = `<div class="card"><div class="bd"><div class="note bad">${esc(e.message)}</div>${e.data?.telnyx ? jsonBlock(e.data.telnyx) : ''}</div></div>`;
+    fill(content, card('Something went wrong', [note(e.message), e.data?.telnyx ? jsonBlock(e.data.telnyx) : null]));
   }
 }
 window.addEventListener('hashchange', () => route());
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !e.target.closest('input,textarea,select') && !$('.backdrop')) { e.preventDefault(); $('#filter')?.focus(); }
 });
-let GLOBAL_ACTS;
 
 // ---------- overview ----------
 
@@ -658,46 +805,64 @@ PAGES.overview = async ({ content, force, alive }) => {
   renderNav();
   const p = activeProfile();
   const kpi = (k) => {
-    const n = o.counts[k];
     const st = Object.entries(o.statuses[k] || {}).sort((a, b) => b[1] - a[1]).slice(0, 3);
-    return `<a class="card kpi" href="#/${k}"><span class="l">${icon(KIND[k].icon)} ${KIND[k].title}</span><span class="v">${n ?? '—'}</span>
-      <span class="small muted">${o.errors[k] ? `<span class="lvl-error">${esc(o.errors[k])}</span>` : st.map(([s, c]) => `${c} ${esc(s)}`).join(' · ') || '&nbsp;'}</span></a>`;
+    return h('a.card.kpi', { href: `#/${k}` }, h('span.l', icon(KIND[k].icon), ` ${KIND[k].title}`), node('span', 'v', String(o.counts[k] ?? '—')),
+      h('span.small.muted', o.errors[k] ? node('span', 'lvl-error', o.errors[k]) : st.map(([s, c]) => `${c} ${s}`).join(' · ') || ' '));
   };
-  content.innerHTML = `
-    <div class="pagehead"><div><h1>Overview ${helpTip('overview')}</h1><p>Everything on Telnyx Edge for <b>${esc(p?.name)}</b> (key ${esc(p?.keyHint)}). Updated ${esc(ago(o.fetchedAt))}.</p></div></div>
-    <div class="grid kpis">${Object.keys(KIND).map(kpi).join('')}</div>
-    <div class="grid two" style="margin-top:14px">
-      <div class="card"><div class="hd"><h3>Needs attention</h3><span class="chip ${o.attention.length ? 'bad' : 'ok'}">${o.attention.length}</span></div>
-        <div class="bd flush">${o.attention.length ? `<table class="t"><tbody>${o.attention.map((a) => `<tr class="link" data-href="#/${a.kind}/${enc(a.id)}" data-text="${esc(`${a.name} ${a.status} ${a.message}`.toLowerCase())}">
-          <td>${icon(KIND[a.kind].icon)} <b>${esc(a.name)}</b><div class="small muted">${esc(a.message)}</div></td><td>${chip(a.status)}</td><td class="small muted nowrap">${esc(ago(a.updated_at))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">All good. Nothing is failing.</div>'}</div></div>
-      <div class="card"><div class="hd"><h3>Recently changed</h3></div>
-        <div class="bd flush">${o.recent.length ? `<table class="t"><tbody>${o.recent.map((a) => `<tr class="link" data-href="#/${a.kind}/${enc(a.id)}" data-text="${esc(`${a.name} ${a.kind}`.toLowerCase())}">
-          <td>${icon(KIND[a.kind].icon)} ${esc(a.name)}</td><td>${chip(a.status)}</td><td class="small muted nowrap">${esc(ago(a.at))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing yet.</div>'}</div></div>
-    </div>`;
+  const icoName = (a) => [icon(KIND[a.kind]?.icon), ' '];
+  // Tiles follow the sidebar groups, so the overview reads like the navigation.
+  const groups = NAV.filter((g) => g.items.some(([k]) => KIND[k]));
+  fill(content,
+    pageHead({ ic: 'home', title: 'Overview', topic: 'overview', desc: ['Everything on Telnyx Edge for ', node('b', '', p?.name || ''), ` (key ${p?.keyHint || ''}). Updated ${ago(o.fetchedAt)}.`] }),
+    groups.map((g) => h('section.ovgroup', node('h2', 'grouphead', g.group), h('div.grid.kpis', g.items.filter(([k]) => KIND[k]).map(([k]) => kpi(k))))),
+    h('div.grid.two.gap-top',
+      card(['Needs attention ', chip(String(o.attention.length), o.attention.length ? 'bad' : 'ok')],
+        o.attention.length ? table(null, o.attention.map((a) => ({ href: `#/${a.kind}/${enc(a.id)}`, text: `${a.name} ${a.status} ${a.message}`.toLowerCase(),
+          cells: [[icoName(a), node('b', '', a.name), node('div', 'small muted', a.message)], chip(a.status), { v: ago(a.updated_at), cls: 'small muted nowrap' }] }))) : empty('All good. Nothing is failing.'), null, { flush: true }),
+      card('Recently changed',
+        o.recent.length ? table(null, o.recent.map((a) => ({ href: `#/${a.kind}/${enc(a.id)}`, text: `${a.name} ${a.kind}`.toLowerCase(),
+          cells: [[icoName(a), a.name], chip(a.status), { v: ago(a.at), cls: 'small muted nowrap' }] }))) : empty('Nothing yet.'), null, { flush: true })));
 };
 
-// ---------- generic list ----------
+// ---------- lists ----------
+
+const NO_REGION = 'No requests in the last 24 hours, so the region is not known.';
+/** Regions a function served requests from, busiest first. `null` means the logs could not be read. */
+function regionChips(list) {
+  if (!list) return h('span.muted', { title: 'The request logs could not be read.' }, '?');
+  if (!list.length) return h('span.muted', { title: NO_REGION }, '—');
+  const total = list.reduce((n, r) => n + r.requests, 0);
+  return list.flatMap((r, i) => [i ? ' ' : null, h('span.chip.plain', { title: `${r.requests} of the last ${total} request(s)` }, `${r.region}${r.city ? ` · ${r.city}` : ''}${list.length > 1 ? ` ${Math.round((r.requests / total) * 100)}%` : ''}`)]);
+}
 
 const COLS = {
-  functions: [['Name', (x) => `<b>${esc(x._name)}</b>`], ['Status', (x) => chip(x.status)], ['Invoke URL', (x) => (x.invoke_url ? `<a href="${esc(httpsUrl(x.invoke_url))}" target="_blank" rel="noopener" class="small">${esc(x.invoke_url)}</a>` : '—')], ['Region', (x) => `<span data-region="${esc(x._id)}" class="muted small">…</span>`], ['Bindings', (x) => (x.bindings?.length ?? 0)], ['Updated', (x) => fmtDate(x.updated_at)]],
-  sqldbs: [['Name', (x) => `<b>${esc(x._name)}</b>`], ['Status', (x) => chip(x.status)], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => `<span class="mono small muted">${esc(x._id)}</span>`]],
-  kvs: [['Name', (x) => `<b>${esc(x._name)}</b>`], ['Status', (x) => chip(x.status)], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => `<span class="mono small muted">${esc(x._id)}</span>`]],
-  secrets: [['Name', (x) => `<b class="mono">${esc(x._name)}</b>`], ['Value', () => '<span class="muted">••••••••</span>'], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)]],
-  bindings: [['Env name', (x) => `<b class="mono">${esc(x._name)}</b>`], ['Type', (x) => `<span class="chip plain">${esc(x.binding_type || '—')}</span>`], ['Status', (x) => chip(x.status)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => `<span class="mono small muted">${esc(x._id)}</span>`]],
-  domains: [['Hostname', (x) => `<b>${esc(x._name)}</b>`], ['Verification', (x) => chip(x.verification_status)], ['Certificate', (x) => chip(x.cert_status)], ['Function', (x) => `<span class="mono small">${esc(x.function_name || x.function_id || x.func_id || '—')}</span>`], ['Created', (x) => fmtDate(x.created_at)]],
-  actors: [['Actor type', (x) => `<b>${esc(x._name)}</b>`], ['Status', (x) => chip(x.status)], ['Owner function', (x) => `<span class="mono small">${esc(x.owner_function_id || '—')}</span>`], ['Created', (x) => fmtDate(x.created_at)]],
+  functions: [['Name', (x) => node('b', '', x._name)], ['Status', (x) => chip(x.status)], ['Invoke URL', (x) => (x.invoke_url ? extLink(httpsUrl(x.invoke_url), x.invoke_url, { class: 'small' }) : '—')], ['Region', (x) => h('span.muted.small', { data: { region: x._id } }, '…')], ['Bindings', (x) => String(x.bindings?.length ?? 0)], ['Updated', (x) => fmtDate(x.updated_at)]],
+  actors: [['Actor type', (x) => node('b', '', x._name)], ['Status', (x) => chip(x.status)], ['Owner function', (x) => (x.owner_function_id ? h('a.mono.small', { href: `#/functions/${enc(x.owner_function_id)}` }, x.owner_function_id) : '—')], ['Created', (x) => fmtDate(x.created_at)]],
+  secrets: [['Name', (x) => node('b', 'mono', x._name)], ['Value', () => node('span', 'muted', '••••••••')], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)]],
+  bindings: [['Env name', (x) => node('b', 'mono', x._name)], ['Type', (x) => plain(x.binding_type || '—')], ['Status', (x) => chip(x.status)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => mono(x._id, 'small muted')]],
+  domains: [['Hostname', (x) => node('b', '', x._name)], ['Verification', (x) => chip(x.verification_status)], ['Certificate', (x) => chip(x.cert_status)], ['Function', (x) => mono(x.function_name || x.function_id || x.func_id || '—', 'small')], ['Created', (x) => fmtDate(x.created_at)]],
+  sqldbs: [['Name', (x) => node('b', '', x._name)], ['Status', (x) => chip(x.status)], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => mono(x._id, 'small muted')]],
+  kvs: [['Name', (x) => node('b', '', x._name)], ['Status', (x) => chip(x.status)], ['Created', (x) => fmtDate(x.created_at)], ['Updated', (x) => fmtDate(x.updated_at)], ['ID', (x) => mono(x._id, 'small muted')]],
+  cloudfs: [['Name', (x) => node('b', '', x._name)], ['Status', (x) => chip(x.status)], ['Region', (x) => x.region || '—'], ['S3 bucket', (x) => mono(x.s3_bucket || '—', 'small')], ['Created', (x) => fmtDate(x.created_at)]],
 };
 const CAN = {
-  create: new Set(['functions', 'sqldbs', 'kvs', 'secrets', 'domains', 'bindings']),
-  edit: new Set(['functions', 'sqldbs', 'kvs', 'secrets', 'domains', 'bindings']),
+  create: new Set(['functions', 'sqldbs', 'kvs', 'cloudfs', 'secrets', 'domains', 'bindings']),
+  edit: new Set(['functions', 'sqldbs', 'kvs', 'cloudfs', 'secrets', 'domains', 'bindings']),
   dup: new Set(['functions', 'sqldbs', 'kvs', 'secrets', 'domains', 'bindings']),
 };
+const LIST_NOTE = {
+  actors: 'Actor types are registered when a function that declares them is shipped.',
+  functions: 'Where each function runs is on the Regions page.',
+  cloudfs: 'CloudFS is in beta. Mount a filesystem with JuiceFS and its metadata URL.',
+};
 
-function rowActions(kind) {
-  return `<button class="iconbtn" data-act="open" title="Open">${icon('eye')}</button>
-    ${CAN.edit.has(kind) ? `<button class="iconbtn" data-act="edit" title="Edit">${icon('edit')}</button>` : ''}
-    ${CAN.dup.has(kind) ? `<button class="iconbtn" data-act="dup" title="Duplicate">${icon('copy')}</button>` : ''}
-    <button class="iconbtn danger" data-act="del" title="Delete">${icon('trash')}</button>`;
+function rowActions(kind, x, reload) {
+  return [
+    iconBtn('eye', 'Open', () => { location.hash = `#/${kind}/${enc(x._id)}`; }),
+    CAN.edit.has(kind) ? iconBtn('edit', 'Edit', () => openEdit(kind, x)) : null,
+    CAN.dup.has(kind) ? iconBtn('copy', 'Duplicate', () => openDuplicate(kind, x)) : null,
+    iconBtn('trash', 'Delete', () => doDelete(kind, x, reload), 'danger'),
+  ];
 }
 
 PAGES.list = async ({ kind, content, force, alive }) => {
@@ -710,27 +875,18 @@ PAGES.list = async ({ kind, content, force, alive }) => {
     const byId = new Map(fns.map((f) => [f._id, f._name]));
     items.forEach((d) => { d.function_name = byId.get(d.function_id || d.func_id); });
   }
-  const byId = new Map(items.map((x) => [x._id, x]));
   const cols = COLS[kind];
   const statuses = {};
   items.forEach((x) => { if (x.status) statuses[x.status] = (statuses[x.status] || 0) + 1; });
-  content.innerHTML = `
-    <div class="pagehead"><div><h1>${icon(k.icon)} ${k.title} ${helpTip(kind)} <span class="chip plain">${items.length}</span></h1><p>${k.desc}</p></div>
-      <div class="actions">${CAN.create.has(kind) ? `<button class="btn primary" data-act="create">${icon('plus')} New ${k.one}</button>` : ''}</div></div>
-    ${Object.keys(statuses).length > 1 ? `<div class="row" style="margin-bottom:12px">${Object.entries(statuses).map(([s, n]) => `<button class="btn sm" data-act="statusfilter" data-s="${esc(s)}">${chip(s)} ${n}</button>`).join('')}</div>` : ''}
-    <div class="card"><div class="bd flush tablewrap">${items.length ? `<table class="t"><thead><tr>${cols.map((c) => `<th>${c[0]}</th>`).join('')}<th></th></tr></thead><tbody>
-      ${items.map((x) => `<tr class="link" data-href="#/${kind}/${enc(x._id)}" data-id="${esc(x._id)}" data-text="${esc(JSON.stringify(x).toLowerCase())}">${cols.map((c) => `<td>${c[1](x)}</td>`).join('')}<td class="acts">${rowActions(kind)}</td></tr>`).join('')}
-    </tbody></table>` : `<div class="empty">No ${k.title.toLowerCase()} yet.${CAN.create.has(kind) ? ' Use <b>New</b> to create one.' : ''}</div>`}</div></div>
-    ${kind === 'actors' ? '<p class="muted small">Actor types are registered when a function that declares them is shipped.</p>' : ''}`;
-  const item = (el) => byId.get(el.closest('tr').dataset.id);
-  acts({
-    create: () => openCreate(kind),
-    open: (el) => { location.hash = `#/${kind}/${enc(item(el)._id)}`; },
-    edit: (el) => openEdit(kind, item(el)),
-    dup: (el) => openDuplicate(kind, item(el)),
-    del: (el) => doDelete(kind, item(el), () => route(true)),
-    statusfilter: (el) => { $('#filter').value = el.dataset.s; S.filter = el.dataset.s.toLowerCase(); applyFilter(); },
-  });
+  const filterTo = (s) => { $('#filter').value = s; S.filter = s.toLowerCase(); applyFilter(); };
+  const reload = () => route(true);
+  fill(content,
+    pageHead({ ic: k.icon, title: k.title, topic: kind, count: items.length, desc: k.desc, actions: CAN.create.has(kind) ? [btn(`New ${k.one}`, () => openCreate(kind), { cls: 'primary', ic: 'plus' })] : [] }),
+    Object.keys(statuses).length > 1 ? h('div.row.gap-bottom', Object.entries(statuses).map(([s, n]) => btn([chip(s), ` ${n}`], () => filterTo(s), { cls: 'sm' }))) : null,
+    card(null, items.length
+      ? table([...cols.map((c) => c[0]), ''], items.map((x) => ({ href: `#/${kind}/${enc(x._id)}`, id: x._id, text: JSON.stringify(x).toLowerCase(), cells: [...cols.map((c) => c[1](x)), { v: rowActions(kind, x, reload), cls: 'acts' }] })))
+      : empty(`No ${k.title.toLowerCase()} yet.`, CAN.create.has(kind) ? [' Use ', node('b', '', 'New'), ' to create one.'] : null), null, { flush: true }),
+    LIST_NOTE[kind] ? h('p.muted.small', LIST_NOTE[kind], kind === 'functions' ? [' ', h('a', { href: '#/regions' }, 'Open Regions')] : null) : null);
   if (kind === 'functions' && items.length) {
     // Regions come from each function's request logs, so they load after the table.
     const r = await api('GET', `/api/regions${force ? '?refresh=1' : ''}`).catch(() => null);
@@ -738,210 +894,251 @@ PAGES.list = async ({ kind, content, force, alive }) => {
     content.querySelectorAll('[data-region]').forEach((el) => {
       const list = r?.regions?.[el.dataset.region];
       if (list?.length) el.closest('tr').dataset.text += ` ${list.map((x) => x.region).join(' ').toLowerCase()}`;
-      el.outerHTML = regionChips(list);
+      el.replaceWith(...kids([regionChips(list)]));
     });
     applyFilter();
   }
 };
 
-// ---------- detail helpers ----------
+// ---------- detail pages ----------
 
-function fieldsTable(item, skip = []) {
-  const hidden = new Set(['_id', '_name', 'record_type', ...skip]);
-  const rows = Object.entries(item).filter(([k]) => !hidden.has(k));
-  return `<dl class="kv">${rows.map(([k, v]) => {
-    let val;
-    if (v === null || v === undefined || v === '') val = '<span class="muted">—</span>';
-    else if (typeof v === 'object') val = Array.isArray(v) && !v.length ? '<span class="muted">none</span>' : jsonBlock(v);
-    else if (/_at$/.test(k)) val = `${fmtDate(v)} <span class="muted small">${esc(ago(v))}</span>`;
-    else if (/status$/.test(k)) val = chip(v);
-    else if (/(^|_)id$/.test(k)) val = code(v);
-    else if (k === 'invoke_url') val = `<a href="${esc(httpsUrl(v))}" target="_blank" rel="noopener">${esc(v)} ${icon('ext')}</a>`;
-    else val = esc(v);
-    return `<dt>${esc(k)}</dt><dd>${val}</dd>`;
-  }).join('')}</dl>`;
-}
-
-function detailHead(kind, item, extraButtons = '') {
+/** The head of every detail page: name, ? help, status, kind and id, then actions with Edit, Duplicate and Delete last. */
+function detailHead(kind, item, extra = []) {
   const k = KIND[kind];
-  return `<div class="pagehead"><div><h1>${icon(k.icon)} ${esc(item._name)} ${helpTip(kind)} ${item.status ? chip(item.status) : ''}</h1>
-    <p>${k.one[0].toUpperCase() + k.one.slice(1)} · ${code(item._id)}${item.message ? ` · ${esc(item.message)}` : ''}</p></div>
-    <div class="actions">${extraButtons}
-      ${CAN.edit.has(kind) ? `<button class="btn" data-act="dedit">${icon('edit')} Edit</button>` : ''}
-      ${CAN.dup.has(kind) ? `<button class="btn" data-act="ddup">${icon('copy')} Duplicate</button>` : ''}
-      <button class="btn danger" data-act="ddel">${icon('trash')} Delete</button></div></div>`;
+  return pageHead({
+    ic: k.icon, title: item._name, topic: kind, status: item.status || null,
+    desc: [`${k.one[0].toUpperCase()}${k.one.slice(1)} · `, code(item._id), item.message ? ` · ${item.message}` : null],
+    actions: [...extra,
+      CAN.edit.has(kind) ? btn('Edit', () => openEdit(kind, item), { ic: 'edit' }) : null,
+      CAN.dup.has(kind) ? btn('Duplicate', () => openDuplicate(kind, item), { ic: 'copy' }) : null,
+      btn('Delete', () => doDelete(kind, item), { cls: 'danger', ic: 'trash' })].filter(Boolean),
+  });
 }
 
-function detailActs(kind, item) {
-  acts({ dedit: () => openEdit(kind, item), ddup: () => openDuplicate(kind, item), ddel: () => doDelete(kind, item) });
-}
-
-const tabs = (base, list, on) => `<nav class="tabs">${list.map(([k, label]) => `<a href="${base}${k ? `/${k}` : ''}" class="${(on || '') === k ? 'on' : ''}">${label}</a>`).join('')}</nav>`;
-const card = (title, body, extra = '') => `<div class="card"><div class="hd"><h3>${title}</h3>${extra}</div><div class="bd">${body}</div></div>`;
-
-function dataTable(columns, rows, { empty = 'No rows.' } = {}) {
-  if (!rows.length) return `<div class="empty">${empty}</div>`;
-  const cell = (v) => {
-    if (v === null || v === undefined) return '<span class="muted">NULL</span>';
-    if (typeof v === 'object') v = JSON.stringify(v);
-    const s = String(v);
-    return s.length > 160 ? `<span title="${esc(s.slice(0, 2000))}">${esc(s.slice(0, 160))}…</span>` : esc(s);
-  };
-  return `<div class="tablewrap"><table class="t"><thead><tr>${columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>
-    ${rows.map((r) => `<tr data-text="${esc(JSON.stringify(r).toLowerCase().slice(0, 4000))}">${columns.map((c) => `<td class="mono small">${cell(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+/** Crumbs for a detail page: the list, then the object, then the tab when one is open. */
+function detailCrumbs(kind, item, tabName = '', more = []) {
+  const base = `#/${kind}/${enc(item._id)}`;
+  const label = tabName && TABS[kind]?.find(([k]) => k === tabName)?.[1];
+  setCrumbs([[KIND[kind].title, `#/${kind}`], [item._name, tabName || more.length ? base : null], ...(label ? [[label]] : []), ...more], kind);
 }
 
 // ---------- functions ----------
 
 const METRIC_LABELS = {
   request_count: 'Requests', request_success_rate: 'Success rate', request_error_count: '5xx errors', request_client_error_count: '4xx errors',
+  request_error_rate: '5xx rate', request_client_error_rate: '4xx rate',
   request_latency_p50_ms: 'Latency p50', request_latency_p95_ms: 'Latency p95', request_latency_p99_ms: 'Latency p99', request_latency_avg_ms: 'Latency avg',
   cpu_used_cores_avg: 'CPU avg', cpu_used_cores_max: 'CPU max', memory_used_bytes_avg: 'Memory avg', memory_used_bytes_max: 'Memory max',
 };
 const metricValue = (k, v) => {
-  if (typeof v !== 'number') return esc(v ?? '—');
+  if (typeof v !== 'number') return String(v ?? '—');
   if (/_rate$/.test(k)) return `${(v <= 1 ? v * 100 : v).toFixed(1)}%`;
   if (/_bytes/.test(k)) return bytes(v);
   if (/_ms$|latency/.test(k)) return `${v.toFixed(v < 10 ? 1 : 0)} ms`;
   if (/_cores/.test(k)) return `${v.toFixed(3)} cores`;
   return v.toLocaleString();
 };
-function metricsHtml(list) {
-  if (!list?.length) return '<div class="empty">No metrics in this window.</div>';
+function metricsView(list) {
+  if (!list?.length) return empty('No metrics in this window.');
   const m = list[0];
   const known = Object.keys(METRIC_LABELS).filter((k) => k in m);
   const rest = Object.entries(m).filter(([k, v]) => typeof v === 'number' && !known.includes(k));
-  return `<div class="grid kpis">${known.map((k) => `<div class="card kpi"><span class="l">${METRIC_LABELS[k]}</span><span class="v">${metricValue(k, m[k])}</span></div>`).join('')}</div>
-    ${rest.length ? `<dl class="kv" style="margin-top:14px">${rest.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${metricValue(k, v)}</dd>`).join('')}</dl>` : ''}
-    ${list.length > 1 ? `<details style="margin-top:12px"><summary class="muted">All ${list.length} aggregates</summary>${jsonBlock(list)}</details>` : ''}`;
+  return [h('div.grid.kpis', known.map((k) => h('div.card.kpi', node('span', 'l', METRIC_LABELS[k]), node('span', 'v', metricValue(k, m[k]))))),
+    rest.length ? h('dl.kv.gap-top', rest.flatMap(([k, v]) => [node('dt', '', k), node('dd', '', metricValue(k, v))])) : null,
+    list.length > 1 ? h('details.gap-top', node('summary', 'muted', `All ${list.length} aggregates`), jsonBlock(list)) : null];
 }
 
-const NO_REGION = 'No requests in the last 24 hours, so the region is not known.';
-/** Regions a function served requests from, busiest first. `null` means the logs could not be read. */
-function regionChips(list) {
-  if (!list) return '<span class="muted" title="The request logs could not be read.">?</span>';
-  if (!list.length) return `<span class="muted" title="${NO_REGION}">—</span>`;
-  const total = list.reduce((n, r) => n + r.requests, 0);
-  return list.map((r) => `<span class="chip plain" title="${r.requests} of the last ${total} request(s)">${esc(r.region)}${r.city ? ` · ${esc(r.city)}` : ''}${list.length > 1 ? ` ${Math.round((r.requests / total) * 100)}%` : ''}</span>`).join(' ');
+/** The regional URLs of one function and a Check that requests / on each. `run(button?)` starts the check. */
+function regionProbe(id, hosts) {
+  const cells = new Map(hosts.map((x) => [x.region, h('td.nowrap', dash())]));
+  const el = table(['Region', 'URL', 'Check'], hosts.map((x) => ({ cells: [{ v: [x.region, ' ', node('span', 'muted small', x.city || '')], cls: 'nowrap' }, extLink(`https://${x.host}`, x.host, { class: 'small' }), cells.get(x.region)] })));
+  const run = async (button) => {
+    if (button) button.disabled = true;
+    cells.forEach((td) => fill(td, spinner()));
+    const r = await api('POST', `/api/functions/${enc(id)}/region-check`).catch((e) => ({ error: e.message }));
+    if (button) button.disabled = false;
+    if (r.error) toast(r.error, true);
+    const by = new Map((r.regions || []).map((x) => [x.region, x]));
+    cells.forEach((td, region) => {
+      const x = by.get(region);
+      if (!x) { fill(td, dash()); return; }
+      const label = x.status === null ? x.error : x.deployed === false ? 'not deployed' : x.deployed ? 'responds' : `HTTP ${x.status}`;
+      fill(td, h('span', { class: `chip ${x.deployed ? 'ok' : x.status === null ? 'bad' : ''}`.trim(), title: `HTTP ${x.status ?? '—'}` }, label), ' ', node('span', 'muted small', `${x.ms} ms`));
+    });
+  };
+  return { el, run };
+}
+const REGIONAL_NOTE = ['Each URL reaches the function in that region only, and answers 404 where the function is not deployed. ', node('b', '', 'Check'), ' sends one request for ', node('code', '', '/'), ' to each.'];
+
+/** Telnyx's verdict on the function's last ship: which stage failed, why, and a log excerpt. */
+function shipCard(si, err) {
+  if (err) return card('Last ship', note(err, 'warn'));
+  if (!si) return card('Last ship', node('div', 'muted', 'Telnyx has no ship inspection for this function yet.'));
+  const st = si.stage === 'none' ? chip('succeeded', 'ok') : si.stage === 'pending' ? chip('building', 'warn') : chip(`failed at ${si.stage}`, 'bad');
+  return card(['Last ship ', st], [
+    h('dl.kv', si.runtime ? [node('dt', '', 'Runtime'), node('dd', '', si.runtime)] : null, si.reason ? [node('dt', '', 'Reason'), node('dd', '', si.reason)] : null,
+      si.created_at ? [node('dt', '', 'When'), h('dd', null, fmtDate(si.created_at), ' ', node('span', 'muted small', ago(si.created_at)))] : null),
+    si.snippet ? node('pre', 'code', si.snippet) : null]);
+}
+
+/**
+ * Extension point of the function detail page. Another module adds, before the page renders:
+ *   FUNCTION_TABS.push({ key, label, render: async (ctx) => nodes })   a tab, placed before Raw JSON; list it in
+ *                                                                       TABS.functions (help.js) with HELP['functions/detail/<key>']
+ *   FUNCTION_CARDS.push({ title, render: async (ctx) => nodes|null })  a card in the Overview tab's right column
+ * ctx = { id, fn, detail, base, alive, reload, ui }; `ui` holds the builders below, so the module needs no import from here.
+ */
+const FUNCTION_TABS = [];
+const FUNCTION_CARDS = [];
+const UI = { h, node, fill, icon, chip, plain, code, mono, extLink, card, table, fieldsTable, dataTable, jsonBlock, btn, iconBtn, dialog, confirmDanger, api, toast, helpText, note, empty, loading, spinner, fmtDate, ago, enc };
+
+async function renderExtension(render, ctx) {
+  try { return await render(ctx); } catch (e) { return note(e.message); }
 }
 
 PAGES.functionsDetail = async ({ id, sub, content, alive }) => {
   const d = await api('GET', `/api/functions/${enc(id)}`);
   if (!alive()) return;
   const f = d.item;
-  setCrumbs([['Functions', '#/functions'], [f._name]]);
   const base = `#/functions/${enc(id)}`;
+  const reload = () => route(true);
+  const ctx = { id, fn: f, detail: d, base, alive, reload, ui: UI };
+  const ext = FUNCTION_TABS.find((t) => t.key === sub);
+  // Added tabs go before Raw JSON, unless TABS in help.js already lists them.
+  const added = FUNCTION_TABS.filter((t) => !TABS.functions.some(([k]) => k === t.key)).map((t) => [t.key, t.label]);
+  const tabList = [...TABS.functions.filter(([k]) => k !== 'raw'), ...added, ...TABS.functions.filter(([k]) => k === 'raw')]
+    .map(([k, label]) => [k, k === 'revisions' ? `${label} (${d.revisions.length})` : label]);
+  setCrumbs([['Functions', '#/functions'], [f._name, sub ? base : null], ...(sub ? [[tabList.find(([k]) => k === sub)?.[1] || sub]] : [])], 'functions');
   const url = httpsUrl(f.invoke_url);
-  const failed = /fail/.test(f.status || '');
-  content.innerHTML = `${detailHead('functions', f, `${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon('ext')} Open</a>` : ''}${failed ? `<button class="btn" data-act="reset">${icon('undo')} Reset</button>` : ''}`)}
-    ${tabs(base, [['', 'Overview'], ['metrics', 'Metrics'], ['revisions', `Revisions (${d.revisions.length})`], ['logs', 'Logs'], ['settings', 'Log export'], ['raw', 'Raw JSON']], sub)}
-    <div id="tab"></div>`;
-  detailActs('functions', f);
-  acts({
-    reset: () => confirmDanger({ title: 'Reset function', message: `Reset <b>${esc(f._name)}</b> back to the <i>created</i> state so it can be shipped again?`, action: 'Reset', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/reset`) }).then((ok) => { if (ok) { toast('Reset requested'); route(true); } }),
-  });
-  const tab = $('#tab');
-  acts({
-    regioncheck: async (el) => {
-      el.disabled = true;
-      tab.querySelectorAll('[data-probe]').forEach((td) => { td.innerHTML = '<span class="spinner"></span>'; });
-      const r = await api('POST', `/api/functions/${enc(id)}/region-check`).catch((e) => ({ error: e.message }));
-      if (!alive()) return;
-      el.disabled = false;
-      if (r.error) toast(r.error, true);
-      const by = new Map((r.regions || []).map((x) => [x.region, x]));
-      tab.querySelectorAll('[data-probe]').forEach((td) => {
-        const x = by.get(td.dataset.probe);
-        if (!x) { td.innerHTML = '<span class="muted">—</span>'; return; }
-        const label = x.status === null ? x.error : x.deployed === false ? 'not deployed' : x.deployed ? 'responds' : `HTTP ${x.status}`;
-        td.innerHTML = `<span class="chip ${x.deployed ? 'ok' : x.status === null ? 'bad' : ''}" title="HTTP ${esc(x.status ?? '—')}">${esc(label)}</span> <span class="muted small">${x.ms} ms</span>`;
-      });
-    },
-  });
+  const reset = () => confirmDanger({ title: 'Reset function', message: ['Reset ', node('b', '', f._name), ' back to the ', node('i', '', 'created'), ' state so it can be shipped again?'], action: 'Reset', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/reset`) })
+    .then((ok) => { if (ok) { toast('Reset requested'); reload(); } });
+  const tab = h('div', { id: 'tab' });
+  fill(content,
+    detailHead('functions', f, [url ? extLink(url, [icon('ext'), ' Open'], { class: 'btn' }) : null, /fail/.test(f.status || '') ? btn('Reset', reset, { ic: 'undo' }) : null].filter(Boolean)),
+    tabs(base, tabList, sub), tab);
+
   if (!sub) {
-    tab.innerHTML = `<div class="grid two">
-      ${card('Details', fieldsTable(f, ['bindings']))}
-      <div class="stack">
-        ${card('Region', d.regionsError ? `<div class="note warn">${esc(d.regionsError)}</div>` : `${d.regions.length ? regionChips(d.regions) : `<div class="muted">${NO_REGION}</div>`}
-          <div class="muted small" style="margin-top:8px">Where requests ran in the last 24 hours. Telnyx chooses the region: it cannot be set yet.</div>`)}
-        ${d.regionHosts.length ? card('Regional URLs', `<table class="t"><thead><tr><th>Region</th><th>URL</th><th>Check</th></tr></thead><tbody>${d.regionHosts.map((h) => `<tr><td class="nowrap">${esc(h.region)} <span class="muted small">${esc(h.city)}</span></td>
-          <td><a class="small" href="https://${esc(h.host)}" target="_blank" rel="noopener">${esc(h.host)}</a></td><td class="nowrap" data-probe="${esc(h.region)}"><span class="muted">—</span></td></tr>`).join('')}</tbody></table>
-          <div class="muted small" style="margin-top:8px">Each URL reaches the function in that region only, and answers 404 where the function is not deployed. <b>Check</b> sends one request for <code>/</code> to each.</div>`,
-          `<button class="btn sm" data-act="regioncheck" style="margin-left:auto">${icon('refresh')} Check</button>`) : ''}
-        ${card('Bindings', f.bindings.length ? `<table class="t"><thead><tr><th>Env</th><th>Type</th><th>Target</th><th>Status</th></tr></thead><tbody>${f.bindings.map((b) => `<tr><td class="mono">${esc(b.env_name)}</td><td>${esc(b.binding_type)}</td>
-          <td>${b.target_kind ? `<a href="#/${b.target_kind}/${enc(b.target_id)}">${esc(b.target_name || b.target_id)}</a>` : '—'}</td><td>${chip(b.status)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No storage bindings. Declare them in <code>func.toml</code> and ship.</div>')}
-        ${card('Last 24 hours', d.metricsError ? `<div class="note warn">${esc(d.metricsError)}</div>` : metricsHtml(d.metrics), `<a class="small" href="${base}/metrics" style="margin-left:auto">More</a>`)}
-        ${card('Custom domains', d.domains.length ? d.domains.map((x) => `<div><a href="#/domains/${enc(x._id)}">${esc(x._name)}</a> ${chip(x.verification_status)}</div>`).join('') : '<div class="muted">None.</div>')}
-        ${card('CLI', `<pre class="code">telnyx-edge ship            # from the function folder\ntelnyx-edge logs ${esc(f._name)} --follow\ntelnyx-edge deployments ${esc(f._name)}\ntelnyx-edge metrics ${esc(f._name)}</pre>`)}
-      </div></div>`;
+    const si = d.shipInspection;
+    const extCards = await Promise.all(FUNCTION_CARDS.map(async (c) => { const body = await renderExtension(c.render, ctx); return body ? card(c.title, body) : null; }));
+    if (!alive()) return;
+    fill(tab, h('div.grid.two',
+      card('Details', fieldsTable(f, ['bindings'])),
+      h('div.stack',
+        si && si.stage !== 'none' ? shipCard(si) : null,
+        card('Region', d.regionsError ? note(d.regionsError, 'warn') : d.regions.length ? regionChips(d.regions) : node('div', 'muted', NO_REGION), h('a.small', { href: `${base}/regions` }, 'Regions')),
+        card('Bindings', f.bindings.length
+          ? table(['Env', 'Type', 'Target', 'Status'], f.bindings.map((b) => ({ cells: [mono(b.env_name), b.binding_type, b.target_kind ? h('a', { href: `#/${b.target_kind}/${enc(b.target_id)}` }, b.target_name || b.target_id) : '—', chip(b.status)] })))
+          : h('div.muted', 'No storage bindings. Declare them in ', node('code', '', 'func.toml'), ' and ship.')),
+        card('Last 24 hours', d.metricsError ? note(d.metricsError, 'warn') : metricsView(d.metrics), h('a.small', { href: `${base}/metrics` }, 'More')),
+        card('Custom domains', d.domains.length ? d.domains.map((x) => h('div', null, h('a', { href: `#/domains/${enc(x._id)}` }, x._name), ' ', chip(x.verification_status))) : node('div', 'muted', 'None.')),
+        extCards,
+        card('CLI', node('pre', 'code', `telnyx-edge ship            # from the function folder\ntelnyx-edge ship status --logs\ntelnyx-edge logs ${f._name} --follow\ntelnyx-edge deployments ${f._name}\ntelnyx-edge metrics ${f._name}`)))));
   } else if (sub === 'metrics') {
-    const draw = async (range) => {
-      $('#mbody').innerHTML = '<div class="loading"><span class="spinner"></span></div>';
-      const m = await api('GET', `/api/functions/${enc(id)}/metrics?range=${range}`).catch((e) => ({ error: e.message }));
-      if (!alive()) return;
-      $('#mbody').innerHTML = m.error ? `<div class="note bad">${esc(m.error)}</div>` : metricsHtml(m.data);
-    };
-    tab.innerHTML = card('Metrics', '<div id="mbody"></div>', `<select id="mrange" style="margin-left:auto">${['1h', '6h', '24h', '7d'].map((r) => `<option${r === '24h' ? ' selected' : ''}>${r}</option>`).join('')}</select>`);
-    $('#mrange').addEventListener('change', (e) => draw(e.target.value));
-    draw('24h');
-  } else if (sub === 'revisions') {
-    tab.innerHTML = card('Deploy history', d.revisionsError ? `<div class="note bad">${esc(d.revisionsError)}</div>` : d.revisions.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Revision</th><th>Shipped</th><th>Build</th><th>Deploy</th><th>Commit</th><th></th></tr></thead><tbody>
-      ${d.revisions.map((r) => `<tr data-text="${esc(JSON.stringify(r).toLowerCase())}"><td>${code(r.revision_id)} ${r.active ? '<span class="chip ok">serving</span>' : ''}</td><td>${fmtDate(r.shipped_at)}</td><td>${chip(r.build_status)}</td><td>${chip(r.deploy_status)}${r.failure_reason ? `<div class="small lvl-error">${esc(r.failure_stage || '')} ${esc(r.failure_reason)}</div>` : ''}</td>
-        <td class="mono small">${esc((r.commit_sha || '').slice(0, 10))}</td>
-        <td class="acts">${!r.active && /ok/.test(r.build_status || '') ? `<button class="btn sm" data-act="rollback" data-rev="${esc(r.revision_id)}">${icon('undo')} Roll back to this</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Never shipped.</div>');
-    acts({
-      rollback: (el) => confirmDanger({ title: 'Roll back', message: `Serve revision <code>${esc(el.dataset.rev)}</code> of <b>${esc(f._name)}</b>?`, action: 'Roll back', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/rollback`, { revision_id: el.dataset.rev }) })
-        .then((ok) => { if (ok) { toast('Rollback requested'); route(true); } }),
-    });
-  } else if (sub === 'logs') {
-    tab.innerHTML = card('Logs', '<div id="lbody"></div>', `<div class="row" style="margin-left:auto">
-      <select id="ltype"><option value="runtime">Runtime</option><option value="invocations">Requests</option></select>
-      <select id="lrange"><option>1h</option><option>6h</option><option selected>24h</option><option>7d</option></select>
-      <select id="llimit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select>
-      <button class="btn sm" id="lgo">${icon('refresh')}</button></div>`);
+    const body = h('div');
+    const range = h('select', { 'aria-label': 'Range' }, ['1h', '6h', '24h', '7d'].map((r) => h('option', { selected: r === '24h' }, r)));
     const draw = async () => {
-      const q = `type=${$('#ltype').value}&range=${$('#lrange').value}&limit=${$('#llimit').value}`;
-      $('#lbody').innerHTML = '<div class="loading"><span class="spinner"></span></div>';
-      const r = await api('GET', `/api/functions/${enc(id)}/logs?${q}`).catch((e) => ({ error: e.message }));
+      fill(body, loading());
+      const m = await api('GET', `/api/functions/${enc(id)}/metrics?range=${enc(range.value)}`).catch((e) => ({ error: e.message }));
       if (!alive()) return;
-      if (r.error) { $('#lbody').innerHTML = `<div class="note bad">${esc(r.error)}</div>`; return; }
+      fill(body, m.error ? note(m.error) : metricsView(m.data));
+    };
+    range.addEventListener('change', draw);
+    fill(tab, card('Metrics', body, range));
+    draw();
+  } else if (sub === 'revisions') {
+    const rollback = (rev) => confirmDanger({ title: 'Roll back', message: ['Serve revision ', node('code', '', rev), ' of ', node('b', '', f._name), '?'], action: 'Roll back', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/rollback`, { revision_id: rev }) })
+      .then((ok) => { if (ok) { toast('Rollback requested'); reload(); } });
+    fill(tab, h('div.stack',
+      shipCard(d.shipInspection, d.shipInspectionError),
+      card('Deploy history', d.revisionsError ? note(d.revisionsError) : d.revisions.length
+        ? table(['Revision', 'Shipped', 'Build', 'Deploy', 'Commit', ''], d.revisions.map((r) => ({ text: JSON.stringify(r).toLowerCase(), cells: [
+          [code(r.revision_id), r.active ? [' ', chip('serving', 'ok')] : null], fmtDate(r.shipped_at), chip(r.build_status),
+          [chip(r.deploy_status), r.failure_reason ? node('div', 'small lvl-error', `${r.failure_stage || ''} ${r.failure_reason}`.trim()) : null],
+          { v: (r.commit_sha || '').slice(0, 10), cls: 'mono small' },
+          { v: !r.active && /ok/.test(r.build_status || '') ? btn('Roll back to this', () => rollback(r.revision_id), { cls: 'sm', ic: 'undo' }) : null, cls: 'acts' }] })))
+        : empty('Never shipped.'))));
+  } else if (sub === 'logs') {
+    const sel = (label, opts, value) => h('select', { 'aria-label': label }, opts.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
+    const type = sel('Type', [['runtime', 'Runtime'], ['invocations', 'Requests']], 'runtime');
+    const range = sel('Range', ['1h', '6h', '24h', '7d'].map((x) => [x, x]), '24h');
+    const limit = sel('Limit', ['50', '100', '250'].map((x) => [x, x]), '100');
+    const body = h('div');
+    const draw = async () => {
+      fill(body, loading());
+      const r = await api('GET', `/api/functions/${enc(id)}/logs?type=${enc(type.value)}&range=${enc(range.value)}&limit=${enc(limit.value)}`).catch((e) => ({ error: e.message }));
+      if (!alive()) return;
+      if (r.error) { fill(body, note(r.error)); return; }
       const rows = [...r.data].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
-      $('#lbody').innerHTML = !rows.length ? '<div class="empty">No logs in this window.</div>' : r.type === 'invocations'
-        ? `<div class="tablewrap"><table class="t"><thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th class="right">Duration</th><th class="right">Size</th><th>Region</th></tr></thead><tbody>${rows.map((x) => `<tr data-text="${esc(JSON.stringify(x).toLowerCase())}">
-            <td class="nowrap small">${esc(new Date(x.timestamp).toLocaleString())}</td><td>${esc(x.method)}</td><td class="mono small">${esc(x.path)}</td><td>${chip(String(x.status_code))}</td>
-            <td class="right nowrap">${metricValue('duration_ms', x.duration_ms)}</td><td class="right nowrap">${bytes(x.response_size_bytes)}</td><td class="small">${esc(x.region || '')}</td></tr>`).join('')}</tbody></table></div>`
-        : `<div class="tablewrap"><table class="t"><thead><tr><th>Time</th><th>Level</th><th>Message</th></tr></thead><tbody>${rows.filter((x) => x.message).map((x) => `<tr data-text="${esc(JSON.stringify(x).toLowerCase())}">
-            <td class="nowrap small">${esc(new Date(x.timestamp).toLocaleString())}</td><td class="lvl-${esc(x.level)}">${esc(x.level)}</td><td class="mono small">${esc(x.message)}</td></tr>`).join('')}</tbody></table></div>`;
+      const when = (x) => ({ v: new Date(x.timestamp).toLocaleString(), cls: 'nowrap small' });
+      fill(body, !rows.length ? empty('No logs in this window.') : r.type === 'invocations'
+        ? table(['Time', 'Method', 'Path', 'Status', ['Duration', 'right'], ['Request', 'right'], ['Response', 'right'], 'Region'], rows.map((x) => ({ text: JSON.stringify(x).toLowerCase(), cells: [
+          when(x), x.method, { v: x.path, cls: 'mono small' }, chip(String(x.status_code)), { v: metricValue('duration_ms', x.duration_ms), cls: 'right nowrap' },
+          { v: bytes(x.request_size_bytes), cls: 'right nowrap' }, { v: bytes(x.response_size_bytes), cls: 'right nowrap' }, { v: x.region || '', cls: 'small' }] })))
+        : table(['Time', 'Level', 'Message'], rows.filter((x) => x.message).map((x) => ({ text: JSON.stringify(x).toLowerCase(), cells: [when(x), { v: x.level, cls: `lvl-${String(x.level).replace(/\W/g, '')}` }, { v: x.message, cls: 'mono small' }] }))));
       applyFilter();
     };
-    ['#ltype', '#lrange', '#llimit'].forEach((s) => $(s).addEventListener('change', draw));
-    $('#lgo').addEventListener('click', draw);
+    [type, range, limit].forEach((s) => s.addEventListener('change', draw));
+    fill(tab, card('Logs', body, h('div.row', type, range, limit, iconBtn('refresh', 'Reload', draw))));
     draw();
+  } else if (sub === 'regions') {
+    const probe = regionProbe(id, d.regionHosts);
+    fill(tab, h('div.stack',
+      card('Region', [d.regionsError ? note(d.regionsError, 'warn') : d.regions.length ? h('div', null, regionChips(d.regions)) : node('div', 'muted', NO_REGION),
+        node('div', 'muted small gap-top-sm', 'Where requests ran in the last 24 hours. Telnyx chooses the region: it cannot be set.')]),
+      d.regionHosts.length ? card('Regional URLs', [probe.el, h('div.muted.small.gap-top-sm', REGIONAL_NOTE)], btn('Check', (b) => probe.run(b), { cls: 'sm', ic: 'refresh' }), { flush: false })
+        : card('Regional URLs', node('div', 'muted', 'This function has no telnyxcompute.com address yet. Ship it first.'))));
   } else if (sub === 'settings') {
     const le = d.logExport || {};
-    const headerLines = Object.entries(le.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n');
-    tab.innerHTML = card('Log export destination', `${d.logExportError ? `<div class="note bad">${esc(d.logExportError)}</div>` : ''}
-      <p class="muted" style="margin-top:0">Push this function's logs to your own HTTPS endpoint. ${d.logExport ? '<span class="chip ok">configured</span>' : '<span class="chip plain">not configured</span>'}</p>
-      <form id="leform" class="stack">
-        <label class="field">Endpoint<input type="url" name="endpoint" value="${esc(le.endpoint || '')}" placeholder="https://logs.example.com/ingest" required></label>
-        <label class="field">Headers <span class="hint">One per line as KEY=VALUE, for example <code>Authorization=Bearer …</code></span><textarea name="headers" rows="3" class="mono" spellcheck="false">${esc(headerLines)}</textarea></label>
-        <div class="row"><label class="check"><input type="checkbox" name="runtime"${le.runtime_export_enabled !== false ? ' checked' : ''}> Runtime logs</label>
-          <label class="check"><input type="checkbox" name="invocations"${le.invocation_export_enabled !== false ? ' checked' : ''}> Request logs</label></div>
-        <div class="row"><button class="btn primary" type="submit">Save</button>${d.logExport ? `<button class="btn danger" type="button" data-act="ledel">Stop exporting</button>` : ''}</div>
-      </form>`);
-    $('#leform').addEventListener('submit', async (e) => {
+    const runtime = h('input', { type: 'checkbox', name: 'runtime', checked: le.runtime_export_enabled !== false });
+    const invocations = h('input', { type: 'checkbox', name: 'invocations', checked: le.invocation_export_enabled !== false });
+    const endpoint = h('input', { type: 'url', name: 'endpoint', value: le.endpoint || '', placeholder: 'https://logs.example.com/ingest', required: true });
+    const headers = h('textarea', { name: 'headers', rows: 3, class: 'mono', spellcheck: 'false' });
+    const save = async (e) => {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      const headers = Object.fromEntries(String(fd.get('headers') || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.indexOf('='); return i < 0 ? [l, ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]; }));
+      const hdrs = Object.fromEntries(headers.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.indexOf('='); return i < 0 ? [l, ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]; }));
       try {
-        await api('POST', `/api/functions/${enc(id)}/actions/log-export`, { endpoint: fd.get('endpoint'), headers, runtime: fd.get('runtime') === 'on', invocations: fd.get('invocations') === 'on' });
-        toast('Log export saved'); route(true);
+        await api('POST', `/api/functions/${enc(id)}/actions/log-export`, { endpoint: endpoint.value, headers: hdrs, runtime: runtime.checked, invocations: invocations.checked });
+        toast('Log export saved'); reload();
       } catch (err) { toast(err.message, true); }
-    });
-    acts({ ledel: () => confirmDanger({ title: 'Stop exporting logs', message: 'Remove the log export destination?', action: 'Remove', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/log-export-delete`) }).then((ok) => { if (ok) { toast('Log export removed'); route(true); } }) });
+    };
+    const stop = () => confirmDanger({ title: 'Stop exporting logs', message: 'Remove the log export destination?', action: 'Remove', onConfirm: () => api('POST', `/api/functions/${enc(id)}/actions/log-export-delete`) })
+      .then((ok) => { if (ok) { toast('Log export removed'); reload(); } });
+    fill(tab, card('Log export destination', [d.logExportError ? note(d.logExportError) : null,
+      h('p.muted.flush-top', "Push this function's logs to your own HTTPS endpoint. ", d.logExport ? chip('configured', 'ok') : plain('not configured')),
+      h('form.stack', { onsubmit: save },
+        h('label.field', 'Endpoint', endpoint),
+        h('label.field', 'Headers ', h('span.hint', 'One per line as KEY=VALUE, for example ', node('code', '', 'Authorization=Bearer …'), '. Telnyx never returns saved headers, so enter them again each time you save.'), headers),
+        h('div.row', h('label.check', runtime, ' Runtime logs'), h('label.check', invocations, ' Request logs')),
+        h('div.row', h('button.btn.primary', { type: 'submit' }, 'Save'), d.logExport ? btn('Stop exporting', stop, { cls: 'danger' }) : null))]));
   } else if (sub === 'raw') {
-    tab.innerHTML = card('Raw JSON', jsonBlock({ function: f, revisions: d.revisions, log_export: d.logExport, metrics: d.metrics }));
-  }
+    fill(tab, card('Raw JSON', jsonBlock({ function: f, revisions: d.revisions, log_export: d.logExport, metrics: d.metrics, ship_inspection: d.shipInspection ?? null })));
+  } else if (ext) {
+    const body = await renderExtension(ext.render, ctx);
+    if (alive()) fill(tab, body);
+  } else fill(tab, empty('No such tab.'));
+};
+
+// ---------- regions ----------
+
+PAGES.regions = async ({ content, force, alive }) => {
+  setCrumbs([['Regions']]);
+  const q = force ? '?refresh=1' : '';
+  const [fns, r] = await Promise.all([listOf('functions', force), api('GET', `/api/regions${q}`)]);
+  if (!alive()) return;
+  const check = (f) => {
+    const probe = regionProbe(f._id, r.hosts?.[f._id] || []);
+    dialog({ title: `Region check · ${f._name}`, wide: true, submit: null, cancel: 'Close', body: [probe.el, h('p.muted.small', REGIONAL_NOTE)], onOpen: () => probe.run() });
+  };
+  fill(content,
+    pageHead({ ic: 'map', title: 'Regions', topic: 'regions', desc: 'Where each function served requests in the last 24 hours. Telnyx places functions itself: the region cannot be set.' }),
+    h('div.stack',
+      card('Functions', fns.length ? table(['Function', 'Status', 'Served from', 'Regional URLs', ''], fns.map((f) => {
+        const hosts = r.hosts?.[f._id] || [];
+        return { href: `#/functions/${enc(f._id)}/regions`, text: `${f._name} ${(r.regions?.[f._id] || []).map((x) => x.region).join(' ')}`.toLowerCase(), cells: [
+          node('b', '', f._name), chip(f.status), regionChips(r.regions?.[f._id]), hosts.length ? String(hosts.length) : dash(),
+          { v: hosts.length ? btn('Check', () => check(f), { cls: 'sm', ic: 'refresh' }) : null, cls: 'acts' }] };
+      })) : empty('No functions yet.'), null, { flush: true }),
+      card('Telnyx regions', table(['Region', 'City'], Object.entries(r.known || {}).map(([code_, city]) => ({ text: `${code_} ${city}`.toLowerCase(), cells: [{ v: code_, cls: 'mono' }, city] }))), null, { flush: true })));
 };
 
 // ---------- SQL databases ----------
@@ -952,65 +1149,61 @@ PAGES.sqldbsDetail = async ({ id, sub, extra, content, alive }) => {
   const d = await api('GET', `/api/sqldbs/${enc(id)}`);
   if (!alive()) return;
   const db = d.item;
-  setCrumbs([['SQL databases', '#/sqldbs'], [db._name]]);
   const base = `#/sqldbs/${enc(id)}`;
-  content.innerHTML = `${detailHead('sqldbs', db, `<a class="btn" href="/api/sqldbs/${enc(id)}/dump?name=${enc(db._name)}" download>${icon('download')} Export .sql</a>`)}
-    ${tabs(base, [['', `Tables (${d.tables.length})`], ['query', 'Query'], ['schema', 'Schema'], ['info', 'Info']], sub === 'tables' ? '' : sub)}
-    <div id="tab"></div>`;
-  detailActs('sqldbs', db);
-  const tab = $('#tab');
-  if (d.schemaError && sub !== 'info') tab.insertAdjacentHTML('beforebegin', `<div class="note warn" style="margin-bottom:12px">Could not read the schema: ${esc(d.schemaError)}</div>`);
+  const on = sub === 'tables' ? '' : sub;
+  if (sub === 'tables' && extra) detailCrumbs('sqldbs', db, '', [[extra]]);
+  else detailCrumbs('sqldbs', db, on);
+  const tab = h('div', { id: 'tab' });
+  fill(content,
+    detailHead('sqldbs', db, [h('a.btn', { href: `/api/sqldbs/${enc(id)}/dump?name=${enc(db._name)}`, download: `${db._name}.sql` }, icon('download'), ' Export .sql')]),
+    tabs(base, TABS.sqldbs.map(([k, label]) => [k, k === '' ? `${label} (${d.tables.length})` : label]), on),
+    d.schemaError && sub !== 'info' ? note(`Could not read the schema: ${d.schemaError}`, 'warn gap-bottom') : null,
+    tab);
   if (!sub || (sub === 'tables' && !extra)) {
-    tab.innerHTML = card('Tables', d.tables.length ? `<table class="t"><thead><tr><th>Table</th><th class="right">Rows</th><th></th></tr></thead><tbody>${d.tables.map((t) => `<tr class="link" data-href="${base}/tables/${enc(t.name)}" data-text="${esc(t.name.toLowerCase())}">
-      <td class="mono"><b>${esc(t.name)}</b></td><td class="right">${t.rows ?? '—'}</td><td class="acts"><a class="btn sm" href="${base}/tables/${enc(t.name)}">Browse</a></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tables yet. Create one from the Query tab.</div>');
+    fill(tab, card('Tables', d.tables.length
+      ? table(['Table', ['Rows', 'right'], ''], d.tables.map((t) => ({ href: `${base}/tables/${enc(t.name)}`, text: t.name.toLowerCase(), cells: [{ v: node('b', '', t.name), cls: 'mono' }, { v: String(t.rows ?? '—'), cls: 'right' }, { v: h('a.btn.sm', { href: `${base}/tables/${enc(t.name)}` }, 'Browse'), cls: 'acts' }] })))
+      : empty('No tables yet. Create one from the Query tab.')));
   } else if (sub === 'tables' && extra) {
-    setCrumbs([['SQL databases', '#/sqldbs'], [db._name, base], [extra]]);
     let offset = 0;
     const limit = 50;
     const draw = async () => {
-      tab.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+      fill(tab, loading());
       const r = await api('GET', `/api/sqldbs/${enc(id)}/tables/${enc(extra)}?limit=${limit}&offset=${offset}`);
       if (!alive()) return;
       const to = Math.min(offset + r.rows.length, r.total ?? offset + r.rows.length);
-      tab.innerHTML = card(`<span class="mono">${esc(extra)}</span>`, `<div class="bd flush">${dataTable(r.columns, r.rows, { empty: 'This table is empty.' })}</div>`,
-        `<div class="row" style="margin-left:auto"><span class="muted small">${r.rows.length ? `${offset + 1}–${to}` : 0} of ${r.total ?? '?'}</span>
-        <button class="btn sm" id="prev"${offset ? '' : ' disabled'}>Prev</button><button class="btn sm" id="next"${offset + limit < (r.total ?? 0) ? '' : ' disabled'}>Next</button>
-        <a class="btn sm" href="${base}/query" id="qthis">Query</a></div>`);
-      $('.card .bd', tab).classList.add('flush');
-      $('#prev').addEventListener('click', () => { offset = Math.max(0, offset - limit); draw(); });
-      $('#next').addEventListener('click', () => { offset += limit; draw(); });
-      $('#qthis').addEventListener('click', () => sessionStorage.setItem(`sql:${id}`, `SELECT * FROM "${extra.replace(/"/g, '""')}" LIMIT 100;`));
+      const prev = btn('Prev', () => { offset = Math.max(0, offset - limit); draw(); }, { cls: 'sm', disabled: !offset });
+      const next = btn('Next', () => { offset += limit; draw(); }, { cls: 'sm', disabled: !(offset + limit < (r.total ?? 0)) });
+      const query = h('a.btn.sm', { href: `${base}/query`, onclick: () => sessionStorage.setItem(`sql:${id}`, `SELECT * FROM "${extra.replace(/"/g, '""')}" LIMIT 100;`) }, 'Query');
+      fill(tab, card(mono(extra), dataTable(r.columns, r.rows, { empty: 'This table is empty.' }),
+        h('div.row', node('span', 'muted small', `${r.rows.length ? `${offset + 1}–${to}` : 0} of ${r.total ?? '?'}`), prev, next, query), { flush: true }));
       applyFilter();
     };
     await draw();
   } else if (sub === 'query') {
-    const saved = sessionStorage.getItem(`sql:${id}`) || "SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name;";
-    tab.innerHTML = `<div class="stack">${card('SQL', `<textarea id="sql" rows="8" class="mono" spellcheck="false">${esc(saved)}</textarea>
-      <div class="row" style="margin-top:10px"><button class="btn primary" id="run">${icon('play')} Run</button><span class="muted small">⌘/Ctrl + Enter. Statements run against the live database.</span></div>`)}
-      <div id="qres"></div></div>`;
+    const sql = h('textarea', { id: 'sql', rows: 8, class: 'mono', spellcheck: 'false', 'aria-label': 'SQL', value: sessionStorage.getItem(`sql:${id}`) || "SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name;" });
+    const res = h('div');
     const run = async () => {
-      const sql = $('#sql').value;
-      sessionStorage.setItem(`sql:${id}`, sql);
-      if (WRITE_SQL.test(sql)) {
-        const ok = await confirmDanger({ title: 'Change the live database?', message: `This statement changes <b>${esc(db._name)}</b>. Run it?`, action: 'Run', onConfirm: () => true });
+      sessionStorage.setItem(`sql:${id}`, sql.value);
+      if (WRITE_SQL.test(sql.value)) {
+        const ok = await confirmDanger({ title: 'Change the live database?', message: ['This statement changes ', node('b', '', db._name), '. Run it?'], action: 'Run', onConfirm: () => true });
         if (!ok) return;
       }
-      $('#qres').innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+      fill(res, loading());
       try {
-        const r = await api('POST', `/api/sqldbs/${enc(id)}/query`, { sql });
+        const r = await api('POST', `/api/sqldbs/${enc(id)}/query`, { sql: sql.value });
         const last = r.last;
         const meta = Object.entries(last.meta).filter(([, v]) => v !== null).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(' · ');
-        $('#qres').innerHTML = card(`Result <span class="muted small">${last.rows.length} row(s) · ${r.ms} ms${meta ? ` · ${esc(meta)}` : ''}${r.statements.length > 1 ? ` · last of ${r.statements.length} statements` : ''}</span>`, dataTable(last.columns, last.rows, { empty: 'The statement returned no rows.' }));
-        $('#qres .card .bd').classList.add('flush');
-      } catch (e) { $('#qres').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+        fill(res, card(['Result ', node('span', 'muted small', `${last.rows.length} row(s) · ${r.ms} ms${meta ? ` · ${meta}` : ''}${r.statements.length > 1 ? ` · last of ${r.statements.length} statements` : ''}`)],
+          dataTable(last.columns, last.rows, { empty: 'The statement returned no rows.' }), null, { flush: true }));
+      } catch (e) { fill(res, note(e.message)); }
     };
-    $('#run').addEventListener('click', run);
-    $('#sql').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); } });
-    $('#sql').focus();
+    sql.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); } });
+    fill(tab, h('div.stack', card('SQL', [sql, h('div.row.gap-top-sm', btn('Run', run, { cls: 'primary', ic: 'play' }), node('span', 'muted small', '⌘/Ctrl + Enter. Statements run against the live database.'))]), res));
+    sql.focus();
   } else if (sub === 'schema') {
-    tab.innerHTML = card('Schema', d.objects.length ? `<pre class="code">${esc(d.objects.map((o) => `-- ${o.type} ${o.name}\n${o.sql};`).join('\n\n'))}</pre>` : '<div class="empty">No schema objects.</div>');
+    fill(tab, card('Schema', d.objects.length ? node('pre', 'code', d.objects.map((o) => `-- ${o.type} ${o.name}\n${o.sql};`).join('\n\n')) : empty('No schema objects.')));
   } else if (sub === 'info') {
-    tab.innerHTML = `<div class="grid two">${card('Details', fieldsTable(db))}${card('Raw JSON', jsonBlock(db))}</div>`;
+    fill(tab, h('div.grid.two', card('Details', fieldsTable(db)), card('Raw JSON', jsonBlock(db))));
   }
 };
 
@@ -1025,19 +1218,18 @@ async function kvValueDialog(id, key, isNew = false) {
     title: isNew ? 'New key' : 'Key',
     wide: true,
     fields: [
-      isNew ? { name: 'key', label: 'Key', required: true, mono: true, placeholder: 'user/123' } : { type: 'html', name: '_k', html: `<div>${code(key)} <span class="muted small">${bytes(new Blob([value]).size)}</span></div>` },
+      isNew ? { name: 'key', label: 'Key', required: true, mono: true, placeholder: 'user/123', hint: 'Letters, digits and `- _ / = .`, up to 256 characters. Keys cannot start with `_`.' }
+        : { type: 'node', name: '_k', node: h('div', null, code(key), ' ', node('span', 'muted small', bytes(new Blob([value]).size))) },
       { name: 'value', label: 'Value', type: 'textarea', rows: 16, mono: true, value: pretty },
     ],
     submit: 'Save',
-    onOpen: (bd) => {
+    onOpen: (bd, close) => {
       if (isNew) return;
-      const del = document.createElement('button');
-      del.type = 'button'; del.className = 'btn danger'; del.innerHTML = `${icon('trash')} Delete key`;
-      del.addEventListener('click', async () => {
-        const ok = await confirmDanger({ title: 'Delete key', message: `Delete <code>${esc(key)}</code>?`, onConfirm: () => api('DELETE', `/api/kvs/${enc(id)}/keys?key=${enc(key)}`) });
-        if (ok) { bd.remove(); toast('Key deleted'); route(true); }
-      });
-      $('.ft', bd).insertBefore(del, $('.ft .err', bd).nextSibling);
+      const del = btn('Delete key', async () => {
+        const ok = await confirmDanger({ title: 'Delete key', message: ['Delete ', node('code', '', key), '?'], onConfirm: () => api('DELETE', `/api/kvs/${enc(id)}/keys?key=${enc(key)}`) });
+        if (ok) { close(null); toast('Key deleted'); route(true); }
+      }, { cls: 'danger', ic: 'trash' });
+      $('.ft .err', bd).after(del);
     },
     onSubmit: async (v) => {
       let out = v.value;
@@ -1054,157 +1246,201 @@ PAGES.kvsDetail = async ({ id, sub, content, alive }) => {
   const d = await api('GET', `/api/kvs/${enc(id)}`);
   if (!alive()) return;
   const kv = d.item;
-  setCrumbs([['KV namespaces', '#/kvs'], [kv._name]]);
-  const base = `#/kvs/${enc(id)}`;
-  content.innerHTML = `${detailHead('kvs', kv, `<button class="btn primary" data-act="addkey">${icon('plus')} Add key</button>`)}
-    ${tabs(base, [['', 'Keys'], ['info', 'Info']], sub)}<div id="tab"></div>`;
-  detailActs('kvs', kv);
-  acts({ addkey: () => kvValueDialog(id, '', true), kvopen: (el) => kvValueDialog(id, el.dataset.key) });
-  const tab = $('#tab');
-  if (sub === 'info') { tab.innerHTML = `<div class="grid two">${card('Details', fieldsTable(kv))}${card('Raw JSON', jsonBlock(kv))}</div>`; return; }
+  detailCrumbs('kvs', kv, sub);
+  const tab = h('div', { id: 'tab' });
+  fill(content, detailHead('kvs', kv, [btn('Add key', () => kvValueDialog(id, '', true), { cls: 'primary', ic: 'plus' })]), tabs(`#/kvs/${enc(id)}`, TABS.kvs, sub), tab);
+  if (sub === 'info') { fill(tab, h('div.grid.two', card('Details', fieldsTable(kv)), card('Raw JSON', jsonBlock(kv)))); return; }
   let keys = d.keys;
   let cursor = d.cursor;
   let prefix = '';
   const draw = () => {
-    tab.innerHTML = card(`Keys <span class="chip plain">${keys.length}${cursor ? '+' : ''}</span>`, `<div class="bd flush">${d.keysError ? `<div class="note bad">${esc(d.keysError)}</div>` : keys.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Key</th><th class="right">Size</th><th>Updated</th><th></th></tr></thead><tbody>
-      ${keys.map((k) => { const name = k.key ?? k.name; return `<tr class="link" data-act="kvopen" data-key="${esc(name)}" data-text="${esc(String(name).toLowerCase())}"><td class="mono">${esc(name)}</td><td class="right nowrap">${bytes(k.size_bytes)}</td><td class="nowrap">${fmtDate(k.updated_at)}</td><td class="acts">${icon('eye')}</td></tr>`; }).join('')}
-      </tbody></table></div>` : '<div class="empty">No keys.</div>'}${cursor ? '<div class="row" style="padding:10px"><button class="btn" id="more">Load more</button></div>' : ''}</div>`,
-    `<form id="pfx" class="row" style="margin-left:auto"><input type="search" name="p" value="${esc(prefix)}" placeholder="Prefix, e.g. call/" class="mono"><button class="btn sm">Search</button></form>`);
-    $('.card .bd', tab).classList.add('flush');
-    $('#pfx').addEventListener('submit', async (e) => {
+    const search = h('input', { type: 'search', name: 'p', value: prefix, placeholder: 'Prefix, e.g. call/', class: 'mono', 'aria-label': 'Key prefix' });
+    const form = h('form.row', { onsubmit: async (e) => {
       e.preventDefault();
-      prefix = e.target.p.value;
-      const r = await api('GET', `/api/kvs/${enc(id)}/keys?prefix=${enc(prefix)}`);
-      keys = r.keys; cursor = r.cursor; draw();
-    });
-    $('#more')?.addEventListener('click', async () => {
+      prefix = search.value;
+      const r = await api('GET', `/api/kvs/${enc(id)}/keys?prefix=${enc(prefix)}`).catch((x) => { toast(x.message, true); return null; });
+      if (r) { keys = r.keys; cursor = r.cursor; draw(); }
+    } }, search, h('button.btn.sm', { type: 'submit' }, 'Search'));
+    const more = cursor ? h('div.row.pad', btn('Load more', async () => {
       const r = await api('GET', `/api/kvs/${enc(id)}/keys?prefix=${enc(prefix)}&cursor=${enc(cursor)}`);
       keys = keys.concat(r.keys); cursor = r.cursor !== cursor ? r.cursor : null; draw();
-    });
+    })) : null;
+    fill(tab, card(['Keys ', plain(`${keys.length}${cursor ? '+' : ''}`)], [d.keysError ? note(d.keysError) : keys.length
+      ? table(['Key', ['Size', 'right'], 'Updated', ''], keys.map((k) => { const name = k.key ?? k.name; return { onclick: () => kvValueDialog(id, name), text: String(name).toLowerCase(), cells: [{ v: name, cls: 'mono' }, { v: bytes(k.size_bytes), cls: 'right nowrap' }, { v: fmtDate(k.updated_at), cls: 'nowrap' }, { v: icon('eye'), cls: 'acts' }] }; }))
+      : empty('No keys.'), more], form, { flush: true }));
     applyFilter();
   };
   draw();
 };
 
+// ---------- CloudFS ----------
+
+const ROTATABLE = /^(ready|needs_format)$/;
+
+PAGES.cloudfsDetail = async ({ id, sub, content, alive }) => {
+  const { item: fsys } = await api('GET', `/api/cloudfs/${enc(id)}`);
+  if (!alive()) return;
+  detailCrumbs('cloudfs', fsys, sub);
+  const rotate = async () => {
+    let issued = null;
+    const ok = await confirmDanger({ title: 'Rotate metadata token', message: ['Issue a new metadata token for ', node('b', '', fsys._name), '? The current token stops working at once, so every mount must switch to the new metadata URL.'], action: 'Rotate',
+      onConfirm: async () => { issued = (await api('POST', `/api/cloudfs/${enc(id)}/actions/rotate-meta-token`)).result; } });
+    if (!ok) return;
+    if (issued?.meta_token) await showMetaToken(issued, 'New metadata token');
+    else toast('Token rotated');
+    route(true);
+  };
+  const tab = h('div', { id: 'tab' });
+  fill(content,
+    detailHead('cloudfs', fsys, [btn('Rotate token', rotate, { ic: 'refresh', disabled: !ROTATABLE.test(fsys.status || ''), title: 'Only when the filesystem is ready or needs_format' })]),
+    tabs(`#/cloudfs/${enc(id)}`, TABS.cloudfs, sub), tab);
+  if (sub === 'raw') { fill(tab, card('Raw JSON', jsonBlock(fsys))); return; }
+  const bucket = fsys.s3_endpoint && fsys.s3_bucket ? `${String(fsys.s3_endpoint).replace(/\/+$/, '')}/${fsys.s3_bucket}` : fsys.s3_bucket;
+  fill(tab, h('div.grid.two',
+    card('Details', fieldsTable(fsys, ['meta_token'])),
+    h('div.stack',
+      fsys.status === 'needs_format' ? note(['Run ', node('code', '', 'juicefs format'), ' with the metadata URL before the first mount.'], 'warn') : null,
+      fsys.error ? note(String(fsys.error)) : null,
+      card('Mount', [h('dl.kv',
+        node('dt', '', 'Metadata URL'), h('dd', null, fsys.meta_url ? code(fsys.meta_url) : dash()),
+        node('dt', '', 'S3 bucket'), h('dd', null, bucket ? code(bucket) : dash()),
+        node('dt', '', 'Region'), h('dd', null, fsys.region || dash())),
+      h('p.muted.small', 'The metadata URL shown here has no credential. Use the full URL with the token you copied when the filesystem was created or its token was rotated.'),
+      node('pre', 'code', `export META_URL='<metadata URL with token>'\njuicefs mount "$META_URL" /mnt/${fsys._name}`)]))));
+};
+
 // ---------- domains, bindings, actors, secrets, generic ----------
 
-PAGES.domainsDetail = async ({ id, content, alive }) => {
+PAGES.domainsDetail = async ({ id, sub, content, alive }) => {
   const { item: dm } = await api('GET', `/api/domains/${enc(id)}`);
   if (!alive()) return;
-  setCrumbs([['Custom domains', '#/domains'], [dm._name]]);
+  detailCrumbs('domains', dm, sub);
   const fnId = dm.function_id || dm.func_id;
   const token = dm.verification_token;
-  content.innerHTML = `${detailHead('domains', dm, `<button class="btn" data-act="verify">${icon('check')} Verify</button><button class="btn" data-act="cert">${icon('shield')} Upload certificate</button>`)}
-    <div class="grid two">${card('Details', fieldsTable(dm))}
-      <div class="stack">${card('DNS setup', `<p style="margin-top:0">Point <b>${esc(dm._name)}</b> at your function and prove you own it:</p>
-        ${token ? `<dl class="kv"><dt>TXT record</dt><dd>${code(`_telnyx-verify.${dm._name}`)}</dd><dt>Value</dt><dd>${code(token)}</dd></dl>` : '<div class="muted">No verification token was returned for this domain.</div>'}
-        <p class="muted small">Then use <b>Verify</b>. DNS changes can take a while to propagate.</p>`)}
-        ${fnId ? card('Function', `<a href="#/functions/${enc(fnId)}">${esc(fnId)}</a>`) : ''}
-        ${card('Raw JSON', jsonBlock(dm))}</div></div>`;
-  detailActs('domains', dm);
-  acts({
-    verify: async () => { try { const r = await api('POST', `/api/domains/${enc(id)}/actions/verify`); toast(r.result?.data?.verification_status ? `Verification: ${r.result.data.verification_status}` : 'Verification requested'); route(true); } catch (e) { toast(e.message, true); } },
-    cert: async () => {
-      const r = await dialog({ title: `TLS certificate for ${dm._name}`, wide: true, fields: [
-        { name: 'cert_pem', label: 'Certificate chain (PEM)', type: 'textarea', rows: 8, mono: true, required: true, placeholder: '-----BEGIN CERTIFICATE-----' },
-        { name: 'key_pem', label: 'Private key (PEM)', type: 'textarea', rows: 6, mono: true, required: true, placeholder: '-----BEGIN PRIVATE KEY-----', hint: 'Sent straight to Telnyx; the panel does not store it.' },
-      ], submit: 'Upload', onSubmit: (v) => api('POST', `/api/domains/${enc(id)}/actions/cert`, v) });
-      if (r) { toast('Certificate uploaded'); route(true); }
-    },
-  });
+  const verify = async () => {
+    try { const r = await api('POST', `/api/domains/${enc(id)}/actions/verify`); toast(r.result?.data?.verification_status || r.result?.verification_status ? `Verification: ${r.result?.data?.verification_status || r.result.verification_status}` : 'Verification requested'); route(true); } catch (e) { toast(e.message, true); }
+  };
+  const cert = async () => {
+    const r = await dialog({ title: `TLS certificate for ${dm._name}`, wide: true, fields: [
+      { name: 'cert_pem', label: 'Certificate chain (PEM)', type: 'textarea', rows: 8, mono: true, required: true, placeholder: '-----BEGIN CERTIFICATE-----' },
+      { name: 'key_pem', label: 'Private key (PEM)', type: 'textarea', rows: 6, mono: true, required: true, placeholder: '-----BEGIN PRIVATE KEY-----', hint: 'Sent straight to Telnyx; the panel does not store it. The domain must be verified first.' },
+    ], submit: 'Upload', onSubmit: (v) => api('POST', `/api/domains/${enc(id)}/actions/cert`, v) });
+    if (r) { toast('Certificate uploaded'); route(true); }
+  };
+  const tab = h('div', { id: 'tab' });
+  fill(content, detailHead('domains', dm, [btn('Verify', verify, { ic: 'check' }), btn('Upload certificate', cert, { ic: 'shield' })]), tabs(`#/domains/${enc(id)}`, TABS.domains, sub), tab);
+  if (sub === 'raw') { fill(tab, card('Raw JSON', jsonBlock(dm))); return; }
+  fill(tab, h('div.grid.two', card('Details', fieldsTable(dm)),
+    h('div.stack',
+      card('DNS setup', [h('p.flush-top', 'Point ', node('b', '', dm._name), ' at your function and prove you own it:'),
+        token ? h('dl.kv', node('dt', '', 'TXT record'), h('dd', null, code(`_telnyx-verification.${dm._name}`)), node('dt', '', 'Value'), h('dd', null, code(token))) : node('div', 'muted', 'No verification token was returned for this domain.'),
+        h('p.muted.small', 'Then use ', node('b', '', 'Verify'), '. DNS changes can take a while to propagate.')]),
+      fnId ? card('Function', h('a', { href: `#/functions/${enc(fnId)}` }, fnId)) : null)));
 };
 
-PAGES.bindingsDetail = async ({ id, content, alive }) => {
+PAGES.bindingsDetail = async ({ id, sub, content, alive }) => {
   const { item: b } = await api('GET', `/api/bindings/${enc(id)}`);
   if (!alive()) return;
-  setCrumbs([['API key bindings', '#/bindings'], [b._name]]);
-  content.innerHTML = `${detailHead('bindings', b, `<button class="btn" data-act="validate">${icon('check')} Validate</button>`)}
-    <div class="grid two">${card('Details', fieldsTable(b))}<div class="stack">${card('Validation', '<div id="vres" class="muted">Check that the binding still resolves to a working Telnyx API key.</div>')}${card('Raw JSON', jsonBlock(b))}</div></div>`;
-  detailActs('bindings', b);
-  acts({
-    validate: async () => {
-      $('#vres').innerHTML = '<span class="spinner"></span>';
-      try { const r = await api('POST', `/api/bindings/${enc(id)}/actions/validate`); $('#vres').innerHTML = jsonBlock(r.result); } catch (e) { $('#vres').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
-    },
-  });
+  detailCrumbs('bindings', b, sub);
+  const result = h('div.muted', 'Check that the binding still resolves to a working Telnyx API key.');
+  const validate = async () => {
+    fill(result, spinner());
+    try { const r = await api('POST', `/api/bindings/${enc(id)}/actions/validate`); fill(result, jsonBlock(r.result)); } catch (e) { fill(result, note(e.message)); }
+  };
+  const tab = h('div', { id: 'tab' });
+  fill(content, detailHead('bindings', b, [btn('Validate', validate, { ic: 'check' })]), tabs(`#/bindings/${enc(id)}`, TABS.bindings, sub), tab);
+  fill(tab, sub === 'raw' ? card('Raw JSON', jsonBlock(b)) : h('div.grid.two', card('Details', fieldsTable(b)), card('Validation', result)));
 };
 
-PAGES.actorsDetail = async ({ id, content, alive }) => {
+PAGES.actorsDetail = async ({ id, sub, content, alive }) => {
   const d = await api('GET', `/api/actors/${enc(id)}`);
   if (!alive()) return;
   const a = d.item;
-  setCrumbs([['Actors', '#/actors'], [a._name]]);
+  detailCrumbs('actors', a, sub);
+  const tab = h('div', { id: 'tab' });
+  fill(content, detailHead('actors', a), tabs(`#/actors/${enc(id)}`, TABS.actors, sub), tab);
+  if (sub === 'raw') { fill(tab, card('Raw JSON', jsonBlock({ actor: a, instances: d.instances }))); return; }
   const cols = d.instances.length ? Object.keys(d.instances[0]).filter((k) => k !== 'record_type') : [];
-  content.innerHTML = `${detailHead('actors', a)}
-    <div class="grid two">${card('Details', fieldsTable(a))}${card(`Instances <span class="chip plain">${d.instances.length}</span>`, d.instancesError ? `<div class="note bad">${esc(d.instancesError)}</div>` : dataTable(cols, d.instances, { empty: 'No persisted instances.' }))}</div>`;
-  detailActs('actors', a);
+  const pl = a.placement;
+  fill(tab, h('div.grid.two',
+    card('Details', fieldsTable(a, ['placement'])),
+    h('div.stack',
+      pl ? card(['Placement ', plain(pl.policy || '—')], [
+        pl.cluster_results?.length ? table(['Cluster', 'Status', 'Error'], pl.cluster_results.map((c) => ({ cells: [{ v: c.cluster_id, cls: 'mono small' }, chip(c.status || (c.success ? 'ok' : 'failed')), { v: c.error || '', cls: 'small' }] })))
+          : node('div', 'muted', pl.clusters?.length ? `Clusters: ${pl.clusters.join(', ')}` : 'No per-cluster results.'),
+        pl.observed_at ? h('p.muted.small', 'Observed ', ago(pl.observed_at), pl.partial ? ' · partial' : '') : null]) : null,
+      card(['Instances ', plain(d.instances.length)], d.instancesError ? note(d.instancesError) : dataTable(cols, d.instances, { empty: 'No persisted instances.' }), null, { flush: !d.instancesError && d.instances.length > 0 }))));
 };
 
-PAGES.secretsDetail = async ({ id, content, alive }) => {
+PAGES.secretsDetail = async ({ id, sub, content, alive }) => {
   const { item: s } = await api('GET', `/api/secrets/${enc(id)}`);
   if (!alive()) return;
-  setCrumbs([['Secrets', '#/secrets'], [s._name]]);
-  content.innerHTML = `${detailHead('secrets', s)}
-    <div class="grid two">${card('Details', fieldsTable(s))}${card('About secret values', `<p style="margin-top:0">Telnyx never returns a secret's value. Use <b>Edit</b> to replace it. Functions read it as <code>env.${esc(s._name)}</code> and pick up changes on their next deploy.</p>${jsonBlock(s)}`)}</div>`;
-  detailActs('secrets', s);
+  detailCrumbs('secrets', s, sub);
+  const tab = h('div', { id: 'tab' });
+  fill(content, detailHead('secrets', s), tabs(`#/secrets/${enc(id)}`, TABS.secrets, sub), tab);
+  fill(tab, sub === 'raw' ? card('Raw JSON', jsonBlock(s)) : h('div.grid.two', card('Details', fieldsTable(s)),
+    card('About secret values', h('p.flush-top', "Telnyx never returns a secret's value. Use ", node('b', '', 'Edit'), ' to replace it. Functions read it as ', node('code', '', `env.${s._name}`), ' and pick up changes on their next deploy.'))));
 };
 
 PAGES.genericDetail = async ({ kind, id, content, alive }) => {
   const { item } = await api('GET', `/api/${kind}/${enc(id)}`);
   if (!alive()) return;
-  setCrumbs([[KIND[kind].title, `#/${kind}`], [item._name]]);
-  content.innerHTML = `${detailHead(kind, item)}<div class="grid two">${card('Details', fieldsTable(item))}${card('Raw JSON', jsonBlock(item))}</div>`;
-  detailActs(kind, item);
+  detailCrumbs(kind, item);
+  fill(content, detailHead(kind, item), h('div.grid.two', card('Details', fieldsTable(item)), card('Raw JSON', jsonBlock(item))));
 };
 
 // ---------- API explorer ----------
 
 const ENDPOINTS = [
-  ['GET', '/v2/compute/funcs?page[size]=50'], ['GET', '/v2/compute/funcs/{id}'], ['GET', '/v2/compute/funcs/{id}/revisions'], ['GET', '/v2/compute/funcs/{id}/logs/export'],
-  ['GET', '/v2/storage/sqldbs'], ['POST', '/v2/storage/sqldbs/{id}/actions/query'], ['GET', '/v2/storage/kvs'], ['GET', '/v2/storage/kvs/{id}/keys'],
+  ['GET', '/v2/compute/funcs?page[size]=50'], ['GET', '/v2/compute/funcs/{id}'], ['GET', '/v2/compute/funcs/{id}/revisions'], ['GET', '/v2/compute/funcs/{id}/ship_inspection'], ['GET', '/v2/compute/funcs/{id}/logs/export'],
+  ['GET', '/v2/storage/sqldbs'], ['POST', '/v2/storage/sqldbs/{id}/actions/query'], ['GET', '/v2/storage/kvs'], ['GET', '/v2/storage/kvs/{id}/keys'], ['GET', '/v2/storage/cloudfs'],
   ['GET', '/v2/compute/secrets'], ['GET', '/v2/compute/bindings'], ['GET', '/v2/compute/domains'], ['GET', '/v2/compute/actors'],
 ];
 
 PAGES.explorer = async ({ content }) => {
   setCrumbs([['API explorer']]);
-  const last = JSON.parse(sessionStorage.getItem('explorer') || 'null') || { method: 'GET', path: '/v2/compute/funcs?page[size]=20', body: '' };
-  content.innerHTML = `<div class="pagehead"><div><h1>${icon('terminal')} API explorer ${helpTip('explorer')}</h1><p>Send any request to the Edge endpoints (<code>/v2/compute/…</code>, <code>/v2/storage/…</code>) with the active profile's key.</p></div></div>
-    <div class="stack">${card('Request', `<form id="xform" class="stack">
-      <div class="row"><select name="method">${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => `<option${m === last.method ? ' selected' : ''}>${m}</option>`).join('')}</select>
-        <input name="path" class="mono grow" value="${esc(last.path)}" list="eplist" spellcheck="false"><button class="btn primary">${icon('play')} Send</button></div>
-      <datalist id="eplist">${ENDPOINTS.map(([, p]) => `<option value="${esc(p)}">`).join('')}</datalist>
-      <label class="field">JSON body <span class="hint">Ignored for GET.</span><textarea name="body" rows="5" class="mono" spellcheck="false" placeholder='{"name": "example"}'>${esc(last.body)}</textarea></label>
-      <div class="row small">${ENDPOINTS.map(([m, p]) => `<button type="button" class="btn sm" data-act="ep" data-m="${m}" data-p="${esc(p)}"><b>${m}</b>&nbsp;<span class="mono">${esc(p.split('?')[0].replace('/v2/', ''))}</span></button>`).join('')}</div>
-    </form>`)}<div id="xres"></div></div>`;
-  acts({ ep: (el) => { const f = $('#xform'); f.method.value = el.dataset.m; f.path.value = el.dataset.p; f.path.focus(); } });
-  $('#xform').addEventListener('submit', async (e) => {
+  let last = { method: 'GET', path: '/v2/compute/funcs?page[size]=20', body: '' };
+  try { last = { ...last, ...JSON.parse(sessionStorage.getItem('explorer') || '{}') }; } catch { /* keep the default */ }
+  const method = h('select', { name: 'method', 'aria-label': 'Method' }, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => h('option', { selected: m === last.method }, m)));
+  const path = h('input', { name: 'path', class: 'mono grow', value: String(last.path || ''), list: 'eplist', spellcheck: 'false', 'aria-label': 'Path' });
+  const body = h('textarea', { name: 'body', rows: 5, class: 'mono', spellcheck: 'false', placeholder: '{"name": "example"}', value: String(last.body || '') });
+  const res = h('div');
+  const send = async (e) => {
     e.preventDefault();
-    const f = e.target;
-    const req = { method: f.method.value, path: f.path.value.trim(), body: f.body.value };
+    const req = { method: method.value, path: path.value.trim(), body: body.value };
     sessionStorage.setItem('explorer', JSON.stringify(req));
     if (req.method !== 'GET') {
-      const ok = await confirmDanger({ title: `Send ${req.method}?`, message: `<code>${esc(req.method)} ${esc(req.path)}</code> may change your account.`, action: 'Send', onConfirm: () => true });
+      const ok = await confirmDanger({ title: `Send ${req.method}?`, message: [node('code', '', `${req.method} ${req.path}`), ' may change your account.'], action: 'Send', onConfirm: () => true });
       if (!ok) return;
     }
-    $('#xres').innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+    fill(res, loading());
     try {
       const r = await api('POST', '/api/explorer', req);
-      const curl = `curl -X ${req.method} '${S.me.apiBase}${req.path}' -H "Authorization: Bearer $TELNYX_API_KEY"${req.body && req.method !== 'GET' ? ` -H 'Content-Type: application/json' -d '${req.body.replace(/'/g, "'\\''")}'` : ''}`;
-      $('#xres').innerHTML = card(`Response ${chip(`${r.status}${r.status < 400 ? '_ok' : ' error'}`)} <span class="muted small">${r.ms} ms</span>`, `${typeof r.data === 'string' ? `<pre class="code">${esc(r.data)}</pre>` : jsonBlock(r.data)}`, `<button class="btn sm" style="margin-left:auto" data-copy="${esc(curl)}">${icon('copy')} Copy as curl</button>`);
-    } catch (err) { $('#xres').innerHTML = `<div class="note bad">${esc(err.message)}</div>`; }
-  });
+      const curl = `curl -X ${req.method} '${S.me.apiBase}${req.path.replace(/'/g, "'\\''")}' -H "Authorization: Bearer $TELNYX_API_KEY"${req.body && req.method !== 'GET' ? ` -H 'Content-Type: application/json' -d '${req.body.replace(/'/g, "'\\''")}'` : ''}`;
+      fill(res, card(['Response ', chip(`${r.status}${r.status < 400 ? '_ok' : ' error'}`), ' ', node('span', 'muted small', `${r.ms} ms`)],
+        typeof r.data === 'string' ? node('pre', 'code', r.data) : jsonBlock(r.data),
+        h('button.btn.sm', { type: 'button', data: { copy: curl } }, icon('copy'), ' Copy as curl')));
+    } catch (err) { fill(res, note(err.message)); }
+  };
+  fill(content,
+    pageHead({ ic: 'terminal', title: 'API explorer', topic: 'explorer', desc: ['Send any request to the Edge endpoints (', node('code', '', '/v2/compute/…'), ', ', node('code', '', '/v2/storage/…'), ") with the active profile's key."] }),
+    h('div.stack', card('Request', h('form.stack', { onsubmit: send },
+      h('div.row', method, path, h('button.btn.primary', { type: 'submit' }, icon('play'), ' Send')),
+      h('datalist', { id: 'eplist' }, ENDPOINTS.map(([, p]) => h('option', { value: p }))),
+      h('label.field', 'JSON body ', node('span', 'hint', 'Ignored for GET.'), body),
+      h('div.row.small', ENDPOINTS.map(([m, p]) => btn([node('b', '', m), ' ', mono(p.split('?')[0].replace('/v2/', ''))], () => { method.value = m; path.value = p; path.focus(); }, { cls: 'sm' }))))), res));
 };
 
-// ---------- jobs ----------
+// ---------- background jobs ----------
 
 PAGES.jobs = async ({ content, alive }) => {
-  setCrumbs([['Jobs']]);
+  setCrumbs([['Background jobs']]);
   const { jobs } = await api('GET', '/api/jobs');
   if (!alive()) return;
-  content.innerHTML = `<div class="pagehead"><div><h1>${icon('jobs')} Jobs ${helpTip('jobs')}</h1><p>Background work from this session, such as duplicating a database.</p></div></div>
-    <div class="card"><div class="bd flush">${jobs.length ? `<table class="t"><thead><tr><th>Job</th><th>Status</th><th>Started</th><th>Last step</th></tr></thead><tbody>${jobs.map((j) => `<tr class="link" data-act="job" data-id="${j.id}" data-text="${esc(j.title.toLowerCase())}">
-      <td>${esc(j.title)}</td><td>${chip(j.status === 'done' ? 'done_ok' : j.status)}</td><td class="nowrap">${esc(ago(j.startedAt))}</td><td class="small muted">${esc(j.error || j.log.at(-1)?.msg || '')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No jobs yet.</div>'}</div></div>`;
-  acts({ job: (el) => jobDialog(el.dataset.id).then(() => route()) });
+  fill(content,
+    pageHead({ ic: 'jobs', title: 'Background jobs', topic: 'jobs', count: jobs.length, desc: 'Long work started from this session, such as duplicating a database.' }),
+    card(null, jobs.length ? table(['Job', 'Status', 'Started', 'Last step'], jobs.map((j) => ({ onclick: () => jobDialog(j.id).then(() => route()), text: j.title.toLowerCase(),
+      cells: [j.title, jobStatus(j.status), { v: ago(j.startedAt), cls: 'nowrap' }, { v: j.error || j.log.at(-1)?.msg || '', cls: 'small muted' }] }))) : empty('No jobs yet.'), null, { flush: true }));
   if (jobs.some((j) => j.status === 'running')) setTimeout(() => { if (alive()) route(); }, 4000);
 };
 
@@ -1213,100 +1449,90 @@ PAGES.jobs = async ({ content, alive }) => {
 PAGES.profiles = async ({ content }) => {
   setCrumbs([['Profiles']]);
   const me = S.me;
-  content.innerHTML = `<div class="pagehead"><div><h1>${icon('users')} Profiles ${helpTip('profiles')}</h1><p>Each profile is a Telnyx API key, stored encrypted in the vault that your sign-in key unlocks. Switch between them from the sidebar.</p></div>
-    <div class="actions"><button class="btn primary" data-act="padd">${icon('plus')} Add profile</button></div></div>
-    <div class="card"><div class="bd flush"><table class="t"><thead><tr><th>Profile</th><th>Key</th><th>Added</th><th>Last used</th><th></th></tr></thead><tbody>
-    ${me.profiles.map((p) => `<tr data-id="${p.id}" data-text="${esc(p.name.toLowerCase())}">
-      <td><span class="row"><span class="pdot" style="background:${esc(p.color)}"></span><b>${esc(p.name)}</b>${p.id === me.activeId ? '<span class="chip ok">active</span>' : ''}${p.login ? '<span class="chip plain" title="The key you signed in with. It unlocks this vault.">sign-in key</span>' : ''}</span></td>
-      <td class="mono">${esc(p.keyHint)}</td><td class="nowrap">${fmtDate(p.createdAt)}</td><td class="nowrap">${p.lastUsedAt ? esc(ago(p.lastUsedAt)) : '—'}</td>
-      <td class="acts">${p.id !== me.activeId ? `<button class="btn sm" data-act="puse">Use</button>` : ''}
-        <button class="iconbtn" data-act="ptest" title="Test key">${icon('check')}</button>
-        <button class="iconbtn" data-act="pedit" title="Edit">${icon('edit')}</button>
-        <button class="iconbtn" data-act="pdup" title="Duplicate">${icon('copy')}</button>
-        ${p.login ? `<button class="iconbtn danger" data-act="vaultdel" title="Delete vault">${icon('trash')}</button>` : `<button class="iconbtn danger" data-act="pdel" title="Remove">${icon('trash')}</button>`}</td></tr>`).join('')}
-    </tbody></table></div></div>
-    <p class="muted small">Signing in with a different key opens a different vault. Keys never leave this ${NATIVE ? DEVICE : 'server'}: the page only sees the last four characters.${NATIVE ? ` Saved sign-ins are kept in the ${KEYSTORE} and can be forgotten from the sign-in screen.` : ''}</p>`;
-  const prof = (el) => me.profiles.find((p) => p.id === el.closest('tr').dataset.id);
+  const here = NATIVE ? DEVICE : 'server';
   const apply = (r) => { S.me = { ...S.me, profiles: r.profiles, activeId: r.activeId }; renderProfileSwitch(); route(); };
-  acts({
-    padd: () => addProfile(),
-    puse: (el) => switchProfile(prof(el).id),
-    ptest: async (el) => {
-      const p = prof(el);
-      const r = await api('POST', `/api/profiles/${p.id}/test`);
-      toast(r.ok ? `${p.name}: key works (${r.functions ?? 0} functions)` : `${p.name}: ${r.error}`, !r.ok);
-    },
-    pedit: async (el) => {
-      const p = prof(el);
-      const r = await dialog({ title: `Edit ${p.name}`, fields: [
-        { name: 'name', label: 'Name', value: p.name, required: true },
-        { name: 'color', label: 'Color', type: 'color', options: me.colors, value: p.color },
-        ...(p.login ? [] : [{ name: 'apiKey', label: 'Replace API key', type: 'password', mono: true, placeholder: 'Leave empty to keep the current key', hint: 'The new key is checked with Telnyx first.' }]),
-      ], onSubmit: (v) => api('PATCH', `/api/profiles/${p.id}`, v) });
-      if (r) { apply(r); toast('Profile saved'); }
-    },
-    pdup: async (el) => {
-      const p = prof(el);
-      const r = await dialog({ title: `Duplicate ${p.name}`, body: '<p class="muted">Creates another profile with the same API key, for example to keep a separately named view.</p>', fields: [{ name: 'name', label: 'Name', value: `${p.name} copy`, required: true }], submit: 'Duplicate', onSubmit: (v) => api('POST', `/api/profiles/${p.id}/duplicate`, v) });
-      if (r) { apply(r); toast('Profile duplicated'); }
-    },
-    vaultdel: async (el) => {
-      const p = prof(el);
-      const n = me.profiles.length;
-      const r = await confirmDanger({
-        title: 'Delete vault',
-        message: `<b>${esc(p.name)}</b> is the key you signed in with, so removing it deletes the whole vault: all ${n} profile${n === 1 ? '' : 's'} on this ${NATIVE ? DEVICE : 'server'}${NATIVE ? `, and the saved sign-in in the ${KEYSTORE}` : ''}. Nothing changes on Telnyx. Signing in with this key again starts an empty vault.`,
-        name: p.name, action: 'Delete vault', onConfirm: () => api('DELETE', '/auth/vault'),
-      });
-      if (!r) return;
-      if (NATIVE) await native('forgetCurrent').catch(() => {});
-      S.me = null; S.overview = null;
-      renderLogin('Vault deleted.');
-    },
-    pdel: async (el) => {
-      const p = prof(el);
-      const r = await confirmDanger({ title: 'Remove profile', message: `Remove <b>${esc(p.name)}</b> (key ${esc(p.keyHint)}) from your vault? Nothing changes on Telnyx.`, action: 'Remove', onConfirm: () => api('DELETE', `/api/profiles/${p.id}`) });
-      if (r) { apply(r); toast('Profile removed'); refreshCounts(); }
-    },
-  });
+  const test = async (p) => {
+    const r = await api('POST', `/api/profiles/${enc(p.id)}/test`);
+    toast(r.ok ? `${p.name}: key works (${r.functions ?? 0} functions)` : `${p.name}: ${r.error}`, !r.ok);
+  };
+  const edit = async (p) => {
+    const r = await dialog({ title: `Edit ${p.name}`, fields: [
+      { name: 'name', label: 'Name', value: p.name, required: true },
+      { name: 'color', label: 'Color', type: 'color', options: me.colors, value: p.color },
+      ...(p.login ? [] : [{ name: 'apiKey', label: 'Replace API key', type: 'password', mono: true, placeholder: 'Leave empty to keep the current key', hint: 'The new key is checked with Telnyx first.' }]),
+    ], onSubmit: (v) => api('PATCH', `/api/profiles/${enc(p.id)}`, v) });
+    if (r) { apply(r); toast('Profile saved'); }
+  };
+  const dup = async (p) => {
+    const r = await dialog({ title: `Duplicate ${p.name}`, body: node('p', 'muted', 'Creates another profile with the same API key, for example to keep a separately named view.'), fields: [{ name: 'name', label: 'Name', value: `${p.name} copy`, required: true }], submit: 'Duplicate', onSubmit: (v) => api('POST', `/api/profiles/${enc(p.id)}/duplicate`, v) });
+    if (r) { apply(r); toast('Profile duplicated'); }
+  };
+  const vaultDel = async (p) => {
+    const n = me.profiles.length;
+    const r = await confirmDanger({
+      title: 'Delete vault',
+      message: [node('b', '', p.name), ` is the key you signed in with, so removing it deletes the whole vault: all ${n} profile${n === 1 ? '' : 's'} on this ${here}${NATIVE ? `, and the saved sign-in in the ${KEYSTORE}` : ''}. Nothing changes on Telnyx. Signing in with this key again starts an empty vault.`],
+      name: p.name, action: 'Delete vault', onConfirm: () => api('DELETE', '/auth/vault'),
+    });
+    if (!r) return;
+    if (NATIVE) await native('forgetCurrent').catch(() => {});
+    S.me = null; S.overview = null;
+    renderLogin('Vault deleted.');
+  };
+  const del = async (p) => {
+    const r = await confirmDanger({ title: 'Remove profile', message: ['Remove ', node('b', '', p.name), ` (key ${p.keyHint}) from your vault? Nothing changes on Telnyx.`], action: 'Remove', onConfirm: () => api('DELETE', `/api/profiles/${enc(p.id)}`) });
+    if (r) { apply(r); toast('Profile removed'); refreshCounts(); }
+  };
+  fill(content,
+    pageHead({ ic: 'users', title: 'Profiles', topic: 'profiles', count: me.profiles.length, desc: 'Each profile is a Telnyx API key, stored encrypted in the vault that your sign-in key unlocks. Switch between them from the sidebar.',
+      actions: [btn('Sign out everywhere', logoutAll, { ic: 'logout' }), btn('Add profile', addProfile, { cls: 'primary', ic: 'plus' })] }),
+    card(null, table(['Profile', 'Key', 'Added', 'Last used', ''], me.profiles.map((p) => ({ id: p.id, text: p.name.toLowerCase(), cells: [
+      h('span.row', pdot(p.color), node('b', '', p.name), p.id === me.activeId ? chip('active', 'ok') : null, p.login ? h('span.chip.plain', { title: 'The key you signed in with. It unlocks this vault.' }, 'sign-in key') : null),
+      { v: p.keyHint, cls: 'mono' }, { v: fmtDate(p.createdAt), cls: 'nowrap' }, { v: p.lastUsedAt ? ago(p.lastUsedAt) : '—', cls: 'nowrap' },
+      { v: [p.id !== me.activeId ? btn('Use', () => switchProfile(p.id), { cls: 'sm' }) : null,
+        iconBtn('check', 'Test key', () => test(p)), iconBtn('edit', 'Edit', () => edit(p)), iconBtn('copy', 'Duplicate', () => dup(p)),
+        p.login ? iconBtn('trash', 'Delete vault', () => vaultDel(p), 'danger') : iconBtn('trash', 'Remove', () => del(p), 'danger')], cls: 'acts' }] }))), null, { flush: true }),
+    h('p.muted.small', `Signing in with a different key opens a different vault. Keys never leave this ${here}: the page only sees the last four characters.${NATIVE ? ` Saved sign-ins are kept in the ${KEYSTORE} and can be forgotten from the sign-in screen.` : ''}`));
 };
 
-// ---------- login ----------
+// ---------- sign-in ----------
 
 function renderLogin(message = '') {
-  root.innerHTML = `<div class="login"><form class="card" id="login" autocomplete="off">
-    <div class="brand" style="padding:0"><img class="logo" src="telnyx-logo.svg" alt="Telnyx"><small><b>Edge</b> Control Panel</small></div>
-    <div><h1>Sign in with Telnyx</h1><p>Enter a Telnyx API key. It is checked against your Telnyx account and unlocks your saved profiles.</p></div>
-    ${message ? `<div class="note warn">${esc(message)}</div>` : ''}
-    <div class="saved hidden" id="saved"></div>
-    <label class="field">API key<input type="password" name="apiKey" class="mono" placeholder="KEY0…" required autofocus></label>
-    <label class="field">Profile name <span class="hint">Used the first time this key signs in.</span><input name="profileName" placeholder="Default"></label>
-    ${NATIVE ? `<label class="check"><input type="checkbox" name="remember" checked> Remember on this ${DEVICE} <span class="hint">Saved in the ${KEYSTORE}</span></label>` : ''}
-    <div class="err note bad hidden"></div>
-    <button class="btn primary" type="submit">Sign in</button>
-    <p class="small">Create or copy a key in the <a href="https://portal.telnyx.com/#/api-keys" target="_blank" rel="noopener">Telnyx portal</a>.</p>
-    ${versionLink()}
-  </form></div>`;
-  renderSaved();
-  $('#login').addEventListener('submit', async (e) => {
+  const err = h('div.err.note.bad.hidden');
+  const submit = h('button.btn.primary', { type: 'submit' }, 'Sign in');
+  const apiKey = h('input', { type: 'password', name: 'apiKey', class: 'mono', placeholder: 'KEY0…', required: true, autofocus: true });
+  const profileName = h('input', { name: 'profileName', placeholder: 'Default' });
+  const remember = NATIVE ? h('input', { type: 'checkbox', name: 'remember', checked: true }) : null;
+  const onSubmit = async (e) => {
     e.preventDefault();
-    const f = e.target;
-    const btn = $('button[type=submit]', f);
-    const err = $('.err', f);
-    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Checking with Telnyx…';
+    submit.disabled = true; fill(submit, spinner(), ' Checking with Telnyx…');
     err.classList.add('hidden');
     try {
-      S.me = await api('POST', '/auth/login', { apiKey: f.apiKey.value, profileName: f.profileName.value });
-      if (NATIVE && f.remember.checked) {
+      S.me = await api('POST', '/auth/login', { apiKey: apiKey.value, profileName: profileName.value });
+      if (remember?.checked) {
         const login = S.me.profiles.find((p) => p.login);
-        await native('remember', { apiKey: f.apiKey.value.trim(), name: login?.name || 'Default' }).catch((x) => toast(`Could not save to the ${KEYSTORE}: ${x.message || x}`, true));
+        await native('remember', { apiKey: apiKey.value.trim(), name: login?.name || 'Default' }).catch((x) => toast(`Could not save to the ${KEYSTORE}: ${x.message || x}`, true));
       }
       start();
     } catch (ex) {
       err.textContent = ex.message; err.classList.remove('hidden');
-      btn.disabled = false; btn.textContent = 'Sign in';
+      submit.disabled = false; submit.textContent = 'Sign in';
     }
-  });
+  };
+  fill(root, h('div.login', h('form.card', { id: 'login', autocomplete: 'off', onsubmit: onSubmit },
+    h('div.brand.flush-pad', h('img.logo', { src: 'telnyx-logo.svg', alt: 'Telnyx' }), h('small', node('b', '', 'Edge'), ' Control Panel')),
+    h('div', node('h1', '', 'Sign in with Telnyx'), node('p', '', 'Enter a Telnyx API key. It is checked against your Telnyx account and unlocks your saved profiles.')),
+    message ? note(message, 'warn') : null,
+    h('div.saved.hidden', { id: 'saved' }),
+    h('label.field', 'API key', apiKey),
+    h('label.field', 'Profile name ', node('span', 'hint', 'Used the first time this key signs in.'), profileName),
+    remember ? h('label.check', remember, ` Remember on this ${DEVICE} `, node('span', 'hint', `Saved in the ${KEYSTORE}`)) : null,
+    err,
+    submit,
+    h('p.small', 'Create or copy a key in the ', extLink('https://portal.telnyx.com/#/api-keys', 'Telnyx portal'), '.'),
+    versionLink())));
+  apiKey.focus();
+  renderSaved();
 }
 
 async function renderSaved() {
@@ -1314,30 +1540,29 @@ async function renderSaved() {
   if (!NATIVE || !box) return;
   const saved = await native('saved').catch(() => []);
   box.classList.toggle('hidden', !saved.length);
-  box.innerHTML = `<div class="savedhead">Saved on this ${DEVICE}</div>${saved.map((a) => `<div class="savedrow" data-id="${esc(a.id)}">
-      <button type="button" class="savedpick"><b>${esc(a.name)}</b><span class="mono muted">${esc(a.hint)}</span><span class="muted small">${a.lastUsedAt ? esc(ago(a.lastUsedAt)) : ''}</span></button>
-      <button type="button" class="iconbtn danger savedforget" title="Forget this sign-in">${icon('trash')}</button></div>`).join('')}
-    <div class="savedor"><span>or sign in with another key</span></div>`;
-  box.querySelectorAll('.savedrow').forEach((row) => {
-    const a = saved.find((x) => x.id === row.dataset.id);
-    $('.savedpick', row).addEventListener('click', () => signInSaved(a, row));
-    $('.savedforget', row).addEventListener('click', async () => {
-      const ok = await confirmDanger({ title: 'Forget saved sign-in', message: `Remove <b>${esc(a.name)}</b> (key ${esc(a.hint)}) from the ${KEYSTORE}? Its vault and profiles stay on this ${DEVICE} and open again the next time you sign in with that key. To delete them too, use <i>Delete vault</i> on the Profiles page.`, action: 'Forget', onConfirm: () => native('forget', { id: a.id }) });
-      if (ok) { toast('Sign-in forgotten'); renderSaved(); }
-    });
-  });
+  const forget = async (a) => {
+    const ok = await confirmDanger({ title: 'Forget saved sign-in', message: ['Remove ', node('b', '', a.name), ` (key ${a.hint}) from the ${KEYSTORE}? Its vault and profiles stay on this ${DEVICE} and open again the next time you sign in with that key. To delete them too, use `, node('i', '', 'Delete vault'), ' on the Profiles page.'], action: 'Forget', onConfirm: () => native('forget', { id: a.id }) });
+    if (ok) { toast('Sign-in forgotten'); renderSaved(); }
+  };
+  fill(box, node('div', 'savedhead', `Saved on this ${DEVICE}`),
+    saved.map((a) => {
+      const row = h('div.savedrow');
+      const pick = h('button.savedpick', { type: 'button', onclick: () => signInSaved(a, pick) }, node('b', '', a.name), node('span', 'mono muted', a.hint), node('span', 'muted small', a.lastUsedAt ? ago(a.lastUsedAt) : ''));
+      row.append(pick, h('button.iconbtn.danger.savedforget', { type: 'button', title: 'Forget this sign-in', 'aria-label': 'Forget this sign-in', onclick: () => forget(a) }, icon('trash')));
+      return row;
+    }),
+    h('div.savedor', node('span', '', 'or sign in with another key')));
 }
 
-async function signInSaved(a, row) {
-  const pick = row && $('.savedpick', row);
-  if (pick) { pick.disabled = true; pick.insertAdjacentHTML('beforeend', '<span class="spinner"></span>'); }
+async function signInSaved(a, pick) {
+  if (pick) { pick.disabled = true; pick.append(spinner()); }
   try {
     await native('signin', { id: a.id });
     S.me = await api('GET', '/auth/me');
     start();
     return true;
   } catch (ex) {
-    if (!row) return false;
+    if (!pick) return false;
     const err = $('#login .err');
     err.textContent = `${a.name}: ${ex.message || ex}`; err.classList.remove('hidden');
     pick.disabled = false; $('.spinner', pick)?.remove();
@@ -1354,13 +1579,11 @@ if (NATIVE) {
 
 function start() {
   renderShell();
-  GLOBAL_ACTS = new Set(Object.keys(S.acts));
   refreshCounts();
   route();
 }
 
 (async () => {
-  GLOBAL_ACTS = new Set(Object.keys(S.acts));
   S.version = (await api('GET', '/auth/version').catch(() => null))?.version || '';
   try { S.me = await api('GET', '/auth/me'); start(); return; } catch { /* signed out */ }
   // The desktop apps sign in with the most recently used saved key when they open.

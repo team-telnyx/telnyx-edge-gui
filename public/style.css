@@ -229,3 +229,15 @@ h1, h2, .login h1 { letter-spacing: -.01em; font-weight: 700; }
 .check { display: flex; align-items: center; gap: 8px; }
 .check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 .check .hint { color: var(--muted); font-size: 12px; }
+
+/* ---------- 1.1.0: spacing helpers and grouped overview (no inline styles, so a strict CSP can drop 'unsafe-inline') ---------- */
+.card > .hd .hdx { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gap-top { margin-top: 14px; }
+.gap-top-sm { margin-top: 8px; }
+.gap-bottom { margin-bottom: 12px; }
+.flush-top { margin-top: 0; }
+.flush-pad { padding: 0; }
+.pad { padding: 10px; }
+.ovgroup + .ovgroup { margin-top: 14px; }
+.grouphead { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.navitem:focus-visible, .tabs a:focus-visible, .btn:focus-visible, .iconbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
