@@ -82,7 +82,11 @@ Every Edge object type has its own page: a filterable list with per-row **open /
 | **Secrets** | Metadata only. Telnyx never returns values | Replace the value | New name with a value you enter |
 | **API key bindings** | Details, validate | JSON patch | New env name |
 | **Custom domains** | Verification status, DNS TXT record, certificate status | Route to another function, verify, upload a TLS cert | New hostname |
-| **Actors** | Details and persisted instances | — (registered by shipping) | — |
+| **Actors** | Details, placement and persisted instances | — (registered by shipping) | — |
+| **CloudFS filesystems** (beta) | Details and mount settings; the metadata token is shown once, after create or rotate | Rename, rotate the metadata token | — |
+| **Networks** | WireGuard Interfaces, peers and DNS servers of each Network | Rename; add or delete interfaces, peers and DNS servers | — |
+
+Each function also has an **Access & networking** tab (`GET /api/functions/{id}/access`): its public URL, the Private Ingress status the API reports in `private_access`, its network bindings, and a `func.toml` helper. Private access and network bindings are set in `func.toml` and applied by `telnyx-edge ship`; the API has no call to change them on a deployed function. The Networks page uses `/v2/networks`, `/v2/wireguard_interfaces`, `/v2/wireguard_peers`, `/v2/dns_servers` and `/v2/network_coverage` through `/api/networks/…` routes (see `networkRoute` in `lib/access.js`). Details and sources: [PRIVATE-NETWORKING.md](PRIVATE-NETWORKING.md).
 
 Deletes of functions, databases and namespaces require typing the name. **Jobs** lists background duplicates with a live log. The **API explorer** sends any request under `/v2/compute/…` or `/v2/storage/…` with the active profile's key, and can copy it as `curl`.
 
@@ -102,7 +106,9 @@ The read endpoints (lists, function detail, revisions, `metric_aggregates`, logs
 server.js          HTTP server: auth, profiles, Edge routes, static UI
 lib/telnyx.js      Telnyx REST client (pagination, errors, key check)
 lib/vault.js       encrypted profile vaults and sessions
-lib/edge.js        Edge objects: list/get/create/update/delete, details, SQL, KV, duplicates, jobs, explorer
+lib/edge.js        Edge objects: list/get/create/update/delete, details, SQL, KV, CloudFS, duplicates, jobs, explorer
+lib/access.js      function access (Private Ingress, network bindings) and Networks, WireGuard, DNS servers
+lib/validate.js    input checks, API path checks and key masking shared by the server and the libraries
 public/            UI (vanilla JS, no build)
 test/              node:test suite + mock Telnyx API (node:sqlite for SQL)
 macos/             Mac app: main.swift (window, Keychain, server process) and build.sh
@@ -114,7 +120,7 @@ data/              vaults + server.key (git-ignored)
 ## Releasing
 
 1. Bump `version` in `package.json` on a branch. It is the version of both apps; the Windows build passes it to `dotnet publish`. Keep the fallback `<Version>` in `windows/TelnyxEdge.csproj` and the `assemblyIdentity` version in `windows/app.manifest` in step, and add an entry to [CHANGELOG.md](../CHANGELOG.md).
-2. Merge it into `main` through a pull request (`main` is protected), then tag the merge and push the tag: `git tag v1.0.3 && git push origin v1.0.3`.
+2. Merge it into `main` through a pull request (`main` is protected), then tag the merge and push the tag: `git tag v1.1.0 && git push origin v1.1.0`.
 3. The **Build and release** GitHub Action publishes a GitHub release with the Mac `.dmg`, the Windows installers and zips (x64 and arm64), and `SHA256SUMS.txt`. The tag must match `package.json`.
 
 On every pull request and push to `main`, the action runs the tests on macOS and Windows and builds all the apps. It checks their architectures and runs the x64 Windows smoke test. The builds are attached to the run as artifacts, so you can try a pull request's build before merging and tagging it.

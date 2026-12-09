@@ -2,7 +2,7 @@
 
 ## 1.1.0
 
-- **Clearer navigation.** The sidebar is grouped into **Compute** (Functions, Actors, Regions), **Configuration** (Secrets, API key bindings, Custom domains), **Storage** (SQL databases, KV namespaces, CloudFS filesystems), **Tools** (API explorer, Background jobs) and **Account** (Profiles). The Overview tiles follow the same groups, and the bar at the top shows the group, the object and the tab you're on.
+- **Clearer navigation.** The sidebar is grouped into **Compute** (Functions, Actors, Regions), **Configuration** (Secrets, API key bindings, Custom domains, Networks), **Storage** (SQL databases, KV namespaces, CloudFS filesystems), **Tools** (API explorer, Background jobs) and **Account** (Profiles). The Overview tiles follow the same groups, and the bar at the top shows the group, the object and the tab you're on.
 - **Same layout on every page.** Every object page has tabs, ending with **Raw JSON**, and its buttons in the same place.
 - **Regions page.** Every function's regions on one page, with **Check** for each. A function's regional URLs moved to its own **Regions** tab.
 - **Last ship.** A function's **Revisions** tab shows Telnyx's verdict on the last ship: the stage that failed, the reason and a log excerpt. The overview shows it too while a ship is failing or building.
@@ -11,8 +11,17 @@
 - **SQL databases** can be deleted while functions still use them, if you tick **Delete even if functions use it**.
 - **Fixes.** Certificate uploads use the method Telnyx documents. The DNS record to verify a custom domain is shown as `_telnyx-verification.<domain>`. KV key names are checked against Telnyx's rules before saving. Logs fetch at most 250 lines, Telnyx's limit. Request logs show the request size. Duplicating a function says that log export headers must be entered again, because Telnyx never returns them.
 - **Safer pages.** Every page is built without parsing HTML, so names and values from Telnyx are always shown as plain text.
+- **Access & networking tab** on every function. It shows whether the function is private (no public URL), the status of its **Private Ingress** with its private name and address, and its **network bindings** to WireGuard Interfaces. **Set up in func.toml** writes the lines that make a function private, reachable from your Network, or able to reach hosts on it. Telnyx applies these settings when you ship; there is no API to switch them on a deployed function.
+- **Networks** page. Create and rename Networks, add WireGuard Interfaces in the regions that offer them, add peers (the device configuration, with its private key, is shown once to copy or save), and add the DNS servers that resolve the private names of functions.
+- **Security review.** The server, the vault, the Mac and Windows apps and the release workflow were reviewed and hardened. The findings are in [SECURITY.md](SECURITY.md#security-review-for-110). In short:
+  - every sign-in starts a new session, and **Sign out everywhere** ends every session of your vault;
+  - requests from other sites are refused, and every request is checked before it reaches Telnyx;
+  - keys are masked in errors and logs, and only ever go to `api.telnyx.com`;
+  - the vault uses a stronger key derivation, and its files are readable by you only;
+  - the page's security policy no longer allows inline styles, and blocks writing HTML strings into the page;
+  - the app windows only load the panel and check every message the page sends them.
 
-Upgrading from 1.0.3 keeps your profiles, vaults and saved sign-ins.
+Upgrading from 1.0.3 keeps your profiles, vaults and saved sign-ins. Each vault is upgraded to the new format the next time you sign in with its key; after that, 1.0.x can no longer open it.
 
 ## 1.0.3
 
