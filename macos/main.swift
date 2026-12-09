@@ -59,8 +59,10 @@ enum Keychain {
       var add = base
       add[kSecValueData as String] = data
       add[kSecAttrLabel as String] = "\(appName) saved sign-ins"
-      // New items stay on this Mac: never synced, readable only while it is unlocked.
-      // The lookup query is unchanged, so items written by older builds are still found.
+      // Ask for a non-synced, this-device-only item. An ad hoc signed app uses the file-based
+      // login keychain, which ignores these attributes, so in practice access is guarded by the
+      // per-app permission macOS asks for. Existing items keep their attributes (updates only
+      // replace the data), and the lookup query is unchanged, so older builds' items are found.
       add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
       add[kSecAttrSynchronizable as String] = kCFBooleanFalse
       status = SecItemAdd(add as CFDictionary, nil)
@@ -174,7 +176,10 @@ final class PanelServer {
       "EDGE_CP_DATA_DIR": supportDir.path,
       "EDGE_CP_EXIT_WITH_PARENT": "1",
     ]
-    if let lang = env["LANG"] { childEnv["LANG"] = lang }
+    // Same pass-through as the Windows app: proxy and extra CA settings, for corporate networks.
+    for name in ["LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"] {
+      if let value = env[name] { childEnv[name] = value }
+    }
     p.environment = childEnv
 
     let out = Pipe()
@@ -197,11 +202,26 @@ final class PanelServer {
         DispatchQueue.main.async { onReady(.success(())) }
       }
     }
-    // stderr is passed on for debugging, with anything that looks like a key removed.
+    // stderr is passed on for debugging, a whole line at a time so a key split across two
+    // reads is still found, with anything that looks like a key removed.
+    var errBuffer = Data()
+    let flushErr = { (line: Data) in
+      let text = String(decoding: line, as: UTF8.self)
+      FileHandle.standardError.write(Data(PanelServer.redact(text).utf8))
+    }
     err.fileHandleForReading.readabilityHandler = { h in
       let data = h.availableData
-      guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-      FileHandle.standardError.write(Data(PanelServer.redact(text).utf8))
+      if data.isEmpty {
+        if !errBuffer.isEmpty { flushErr(errBuffer); errBuffer.removeAll() }
+        return
+      }
+      errBuffer.append(data)
+      while let nl = errBuffer.firstIndex(of: 0x0A) {
+        flushErr(errBuffer.subdata(in: errBuffer.startIndex..<errBuffer.index(after: nl)))
+        errBuffer.removeSubrange(errBuffer.startIndex...nl)
+      }
+      // A line with no end in sight is flushed anyway, so the buffer stays small.
+      if errBuffer.count > 65_536 { flushErr(errBuffer); errBuffer.removeAll() }
     }
     p.terminationHandler = { proc in
       out.fileHandleForReading.readabilityHandler = nil
@@ -525,7 +545,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     let scheme = url.scheme?.lowercased() ?? ""
     if action.shouldPerformDownload && (scheme == "blob" || scheme == "data") { return decisionHandler(.download) }
     // A link the user clicked in the panel opens in the browser; anything else is dropped.
-    if action.targetFrame?.isMainFrame == true, action.navigationType == .linkActivated, isPanel(w.url) { openExternal(url) }
+    // target=_blank links arrive here with no target frame, before createWebViewWith, so
+    // cancelling them here and opening them in the browser keeps them working.
+    let mainOrNew = action.targetFrame == nil || action.targetFrame?.isMainFrame == true
+    if mainOrNew, action.navigationType == .linkActivated, isPanel(w.url) { openExternal(url) }
     decisionHandler(.cancel)
   }
 

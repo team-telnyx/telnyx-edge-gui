@@ -253,7 +253,8 @@ sealed class MainForm : Form
     {
         if (IsPanel(e.Uri) || e.Uri == "about:blank") return;
         e.Cancel = true;
-        OpenExternally(e.Uri);
+        // Only a link the user clicked leaves the app; a script redirect is just dropped.
+        if (e.IsUserInitiated) OpenExternally(e.Uri);
     }
 
     // target=_blank and window.open go to the default browser.

@@ -31,7 +31,7 @@ What was checked, and what was done about it.
 - **Sign-in throttling.** Failed sign-ins are now also counted per key. An IPv6 address counts as its whole /64, and IPv4-mapped addresses count as IPv4. `TRUST_PROXY=1` reads the client address from a reverse proxy.
 - **Headers.** The CSP is stricter (`default-src 'none'`, `object-src 'none'`). The panel also sends `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `Permissions-Policy`, and `Strict-Transport-Security` when `COOKIE_SECURE=1`. Dot files under `public/` are not served.
 - **Host checks off loopback.** `ALLOWED_HOSTS` limits the host names the panel answers to.
-- **Mac and Windows apps.** The window only loads the panel. Other links open in the browser only if they are `http`/`https`, and new windows are refused. Bridge messages are accepted only from the panel's main frame, and each command and its arguments are checked. The server gets a minimal environment, and keys are masked in logs. New Keychain items are this-device-only and never synced. The app's own sign-in request skips any system proxy and does not follow redirects. On Windows, developer tools (in release builds), autofill, password saving and permission requests are off.
+- **Mac and Windows apps.** The window only loads the panel. Other links open in the browser only if they are `http`/`https`, and new windows are refused. Bridge messages are accepted only from the panel's main frame, and each command and its arguments are checked. The server gets a minimal environment, and keys are masked in logs. New Keychain items ask to stay on this Mac and not sync (see the accepted risks for what that means for an ad hoc signed app). The app's own sign-in request skips any system proxy and does not follow redirects. On Windows, developer tools (in release builds), autofill, password saving and permission requests are off.
 - **Builds and releases.** Every GitHub Action is pinned to a full commit SHA. The workflow is read-only by default, and only the release job, which runs on tags alone, can write. Checkouts do not keep the token. Release checksums are verified after they are written. The Node.js downloads are matched exactly against nodejs.org's SHA-256 list, over HTTPS only.
 
 **Accepted risks**
@@ -40,6 +40,6 @@ What was checked, and what was done about it.
 - The vault key, and the decrypted profiles, stay in the server's memory while a session is open. The server needs them to call Telnyx.
 - A vault upgraded to format 2 cannot be opened by a 1.0.x build.
 - The Node.js checksum list is trusted because it comes over HTTPS from nodejs.org. Its GPG signature is not checked.
-- On a Mac, an app signed ad hoc keeps saved sign-ins in the login keychain, guarded by the per-app permission macOS asks for.
+- On a Mac, an app signed ad hoc keeps saved sign-ins in the file-based login keychain, which ignores the this-device-only and no-sync attributes. Access is guarded by the per-app permission macOS asks for. Items saved by older builds keep their old attributes.
 - Between the desktop app picking a free port and the server binding it, another local program could take that port. The app then stops with an error, and never loads another program's page.
 - Region checks call `*.telnyxcompute.com` directly, taking the host from the function's Telnyx URL. No other host can be checked.

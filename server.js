@@ -68,24 +68,29 @@ const send = (res, status, body, type = 'application/json', extra = {}) => {
 };
 
 const JSON_TYPE = /^application\/json\s*(;|$)/i;
+const DRAIN_LIMIT = 32e6;
 
 /** Read a JSON object body of at most `limit` bytes. An empty body is {}. */
 const readBody = (req, limit = 2e6) => new Promise((resolve, reject) => {
   const tooLarge = () => v.httpError(413, 'Request too large');
   const declared = Number(req.headers['content-length']);
-  if (declared > limit) { req.resume(); return reject(tooLarge()); }
+  // A clearly huge upload is refused at once and the connection closed. A smaller one is
+  // read to its end and thrown away, so the client gets the 413 instead of a reset.
+  if (declared > Math.max(limit, DRAIN_LIMIT)) return reject(tooLarge());
   const chunks = [];
   let size = 0;
-  let done = false;
+  let over = false;
   req.on('data', (c) => {
-    if (done) return;
     size += c.length;
-    if (size > limit) { done = true; chunks.length = 0; return reject(tooLarge()); }
+    if (over) {
+      if (size > Math.max(limit, DRAIN_LIMIT)) { req.removeAllListeners('end'); reject(tooLarge()); }
+      return;
+    }
+    if (size > limit) { over = true; chunks.length = 0; return; }
     chunks.push(c);
   });
   req.on('end', () => {
-    if (done) return;
-    done = true;
+    if (over) return reject(tooLarge());
     const text = Buffer.concat(chunks).toString('utf8');
     if (!text.trim()) return resolve({});
     // A JSON content type cannot be sent cross-site without a preflight.
@@ -332,6 +337,14 @@ const SUB_IDS = {
   'sqldbs/tables': (t) => v.str(t, 'table', { min: 1, max: 256 }),
 };
 const RANGE_VALUES = ['1h', '6h', '24h', '7d'];
+// Query parameters each sub-resource reads; every other route takes none (besides refresh).
+const SUB_QUERY = {
+  'functions/metrics': ['range'],
+  'functions/logs': ['type', 'range', 'limit'],
+  'sqldbs/tables': ['limit', 'offset'],
+  'sqldbs/dump': ['name'],
+  'kvs/keys': ['key', 'prefix', 'cursor', 'limit'],
+};
 
 /** Query parameters: only the named ones are allowed, each at most 2 kB. */
 function query(url, allowed) {
@@ -362,6 +375,7 @@ async function edgeRoutes(req, res, s, parts, url) {
   if (kindName === 'explorer') {
     if (parts.length !== 2) return notFound(res);
     if (M !== 'POST') return notAllowed(res);
+    query(url, []);
     const body = await readBody(req);
     const method = v.oneOf(typeof body.method === 'string' ? body.method.toUpperCase() : body.method, 'method', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], 'GET');
     const p = v.str(body.path, 'path', { min: 1, max: 4096 });
@@ -372,17 +386,20 @@ async function edgeRoutes(req, res, s, parts, url) {
   if (kindName === 'jobs') {
     if (parts.length > 3) return notFound(res);
     if (M !== 'GET') return notAllowed(res);
+    query(url, []);
     return send(res, 200, id ? edge.getJob(owner, v.edgeId(id, 'job id')) : { jobs: edge.listJobs(owner) });
   }
 
   edge.kind(kindName);
   if (!id) {
-    if (M === 'GET') { query(url, []); return send(res, 200, { items: await edge.list(profile, kindName, { force }) }); }
+    query(url, []);
+    if (M === 'GET') return send(res, 200, { items: await edge.list(profile, kindName, { force }) });
     if (M === 'POST') return send(res, 200, { item: await edge.create(profile, kindName, await readBody(req)) });
     return notAllowed(res);
   }
   v.edgeId(id);
   if (!sub) {
+    query(url, []);
     if (M === 'GET') return send(res, 200, await (DETAIL[kindName] || ((p, i) => edge.genericDetail(p, kindName, i)))(profile, id));
     if (M === 'PATCH') return send(res, 200, { item: await edge.update(profile, kindName, id, await readBody(req)) });
     if (M === 'DELETE') return send(res, 200, await edge.remove(profile, kindName, id));
@@ -395,17 +412,16 @@ async function edgeRoutes(req, res, s, parts, url) {
   if (subId === undefined ? subRule : !subRule) return notFound(res);
   if (Array.isArray(subRule) && !subRule.includes(subId)) return notFound(res);
   if (typeof subRule === 'function') subRule(subId);
+  const q = query(url, SUB_QUERY[`${kindName}/${sub}`] || []);
 
   if (sub === 'duplicate') return send(res, 200, await edge.duplicate(profile, owner, kindName, id, await readBody(req)));
   if (sub === 'raw') return send(res, 200, await edge.get(profile, kindName, id));
 
   if (kindName === 'functions') {
     if (sub === 'metrics') {
-      const q = query(url, ['range']);
       return send(res, 200, await edge.functionMetrics(profile, id, v.oneOf(q.range, 'range', RANGE_VALUES, '24h')));
     }
     if (sub === 'logs') {
-      const q = query(url, ['type', 'range', 'limit']);
       return send(res, 200, await edge.functionLogs(profile, id, {
         type: v.oneOf(q.type, 'type', ['runtime', 'invocations'], 'runtime'),
         range: v.oneOf(q.range, 'range', RANGE_VALUES, '24h'),
@@ -435,14 +451,12 @@ async function edgeRoutes(req, res, s, parts, url) {
       return send(res, 200, await edge.query(profile, id, sql, params));
     }
     if (sub === 'tables') {
-      const q = query(url, ['limit', 'offset']);
       return send(res, 200, await edge.tableRows(profile, id, subId, {
         limit: v.int(q.limit, 'limit', { min: 1, max: 500, def: 50 }),
         offset: v.int(q.offset, 'offset', { min: 0, def: 0 }),
       }));
     }
     if (sub === 'dump') {
-      const q = query(url, ['name']);
       const sql = await edge.dump(profile, id);
       const name = String(q.name || id).replace(/[^\w.-]/g, '_').slice(0, 100);
       return send(res, 200, sql, 'application/sql; charset=utf-8', { 'content-disposition': `attachment; filename="${name}.sql"` });
@@ -453,7 +467,6 @@ async function edgeRoutes(req, res, s, parts, url) {
       const body = await readBody(req, 26e6);
       return send(res, 200, await edge.kvPut(profile, id, v.str(body.key, 'key', { min: 1, max: 512 }), v.str(body.value, 'value', { max: 25e6 })));
     }
-    const q = query(url, ['key', 'prefix', 'cursor', 'limit']);
     if (M === 'DELETE') return send(res, 200, await edge.kvDelete(profile, id, v.str(q.key, 'key', { min: 1, max: 512 })));
     if (q.key !== undefined) return send(res, 200, await edge.kvGet(profile, id, v.str(q.key, 'key', { min: 1, max: 512 })));
     return send(res, 200, await edge.kvKeys(profile, id, {
@@ -491,6 +504,8 @@ const server = http.createServer(async (req, res) => {
       // Mutations need a custom header, which a cross-site form cannot send.
       if (req.method !== 'GET' && req.headers['x-panel'] !== '1') return send(res, 403, { error: 'Forbidden' });
       const parts = splitPath(url.pathname);
+      // Only Edge routes read query parameters (refresh aside); elsewhere they are refused.
+      if (parts[0] !== 'api' || parts[1] === 'profiles') query(url, []);
       if (parts[0] === 'auth') return await authRoutes(req, res, parts);
       const s = getSession(cookies(req)[COOKIE]);
       if (!s) return send(res, 401, { error: 'Not signed in' });
@@ -519,7 +534,7 @@ const server = http.createServer(async (req, res) => {
     const telnyx = err.body?.errors ? JSON.parse(v.redact(JSON.stringify(err.body.errors), keys)) : undefined;
     if (res.headersSent) return res.destroy();
     // After a 413 the rest of the upload is not read: close the connection.
-    if (status === 413) res.on('finish', () => req.destroy());
+    if (status === 413 && !req.complete) res.on('finish', () => req.destroy());
     return send(res, status, { error: v.redact(message, keys), telnyx, upstream: err instanceof edge.TelnyxError ? err.status : undefined }, 'application/json', status === 413 ? { connection: 'close' } : {});
   }
 });
