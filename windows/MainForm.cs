@@ -86,6 +86,10 @@ sealed class MainForm : Form
         Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttp
         && u.Host == "127.0.0.1" && u.Port == server.Port && u.UserInfo.Length == 0;
 
+    /// The panel's own downloads: its URLs, and blob: URLs its page made (blob:http://127.0.0.1:<port>/<uuid>), such as "Save as file".
+    bool IsPanelDownload(string? uri) =>
+        IsPanel(uri) || (uri is not null && uri.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) && IsPanel(uri[5..]));
+
     // ---------- page bridge ----------
 
     /// Tells the page about something that happened outside it.
@@ -257,11 +261,13 @@ sealed class MainForm : Form
         if (e.IsUserInitiated) OpenExternally(e.Uri);
     }
 
-    // target=_blank and window.open go to the default browser.
+    // No new windows: a target=_blank link the user clicked goes to the default browser,
+    // and a script's window.open is refused.
     void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         e.Handled = true;
-        if (IsPanel(e.Uri)) web.CoreWebView2.Navigate(e.Uri); else OpenExternally(e.Uri);
+        if (IsPanel(e.Uri)) web.CoreWebView2.Navigate(e.Uri);
+        else if (e.IsUserInitiated) OpenExternally(e.Uri);
     }
 
     // Editing commands only: no Inspect, Save as, Print, Reload or "open link in new window".
@@ -283,7 +289,7 @@ sealed class MainForm : Form
 
     void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
     {
-        if (!IsPanel(e.DownloadOperation.Uri)) { e.Cancel = true; return; } // only the panel's own exports
+        if (!IsPanelDownload(e.DownloadOperation.Uri)) { e.Cancel = true; return; } // only the panel's own exports and files
         var deferral = e.GetDeferral();
         // Show the dialog after this handler returns, so WebView2 isn't blocked inside its own event.
         BeginInvoke(() =>

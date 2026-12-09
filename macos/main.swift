@@ -83,6 +83,14 @@ struct PanelError: LocalizedError {
   var errorDescription: String? { message }
 }
 
+/// Refuses every redirect, so the sign-in request (and its key) only ever reaches the URL it was sent to.
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                  newRequest req: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
+}
+
 // MARK: - Node server
 
 final class PanelServer {
@@ -490,13 +498,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = try? JSONSerialization.data(withJSONObject: ["apiKey": saved.apiKey, "profileName": saved.name])
     req.timeoutInterval = 60
-    // The key goes straight to our own loopback server: no proxies, caches or stored cookies.
+    // The key goes straight to our own loopback server: no proxies, caches, stored cookies or redirects.
     let config = URLSessionConfiguration.ephemeral
     config.connectionProxyDictionary = [:]
     config.urlCache = nil
     config.httpCookieStorage = nil
     config.httpShouldSetCookies = false
-    let session = URLSession(configuration: config)
+    let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     session.dataTask(with: req) { data, response, error in
       if let error { return done(.failure(error)) }
@@ -531,6 +539,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
   func isPanel(_ url: URL?) -> Bool { url?.scheme?.lowercased() == "http" && url?.host == "127.0.0.1" && url?.port == server.port }
 
+  /// A blob: URL the panel's own page made (blob:http://127.0.0.1:<port>/<uuid>), such as "Save as file".
+  func isPanelBlob(_ url: URL) -> Bool {
+    let s = url.absoluteString
+    guard s.lowercased().hasPrefix("blob:") else { return false }
+    return isPanel(URL(string: String(s.dropFirst(5))))
+  }
+
   /// Only plain web links ever leave the app, and only to the default browser.
   func openExternal(_ url: URL) {
     guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -542,8 +557,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     guard let url = action.request.url else { return decisionHandler(.cancel) }
     // The window shows the panel and nothing else.
     if isPanel(url) { return decisionHandler(action.shouldPerformDownload ? .download : .allow) }
-    let scheme = url.scheme?.lowercased() ?? ""
-    if action.shouldPerformDownload && (scheme == "blob" || scheme == "data") { return decisionHandler(.download) }
+    // Files the page builds itself download only from the panel's own blob: URLs.
+    if action.shouldPerformDownload && isPanelBlob(url) { return decisionHandler(.download) }
     // A link the user clicked in the panel opens in the browser; anything else is dropped.
     // target=_blank links arrive here with no target frame, before createWebViewWith, so
     // cancelling them here and opening them in the browser keeps them working.
@@ -579,9 +594,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     NSAlert(error: error).beginSheetModal(for: window)
   }
 
-  // target=_blank and window.open never open a window here: web links go to the default browser.
+  // target=_blank and window.open never open a window here: a link the user clicked goes to the
+  // default browser, and a script's window.open is refused.
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
-    if let url = action.request.url, isPanel(w.url) { openExternal(url) }
+    if let url = action.request.url, action.navigationType == .linkActivated, isPanel(w.url) { openExternal(url) }
     return nil
   }
 
