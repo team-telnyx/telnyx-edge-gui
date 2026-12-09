@@ -46,11 +46,13 @@ static class SavedSignIns
             for (var i = 0; i < count; i++)
             {
                 var c = Marshal.PtrToStructure<CREDENTIAL>(Marshal.ReadIntPtr(items, i * IntPtr.Size));
-                if (c.CredentialBlobSize == 0) continue;
+                if (c.Type != CRED_TYPE_GENERIC || c.CredentialBlobSize == 0) continue;
                 var bytes = new byte[c.CredentialBlobSize];
                 Marshal.Copy(c.CredentialBlob, bytes, 0, bytes.Length);
-                var secret = JsonSerializer.Deserialize<Secret>(Encoding.UTF8.GetString(bytes));
-                if (secret is null) continue;
+                Secret? secret;
+                try { secret = JsonSerializer.Deserialize<Secret>(Encoding.UTF8.GetString(bytes)); }
+                catch (JsonException) { continue; } // not one of ours; skip it rather than fail
+                if (string.IsNullOrEmpty(secret?.ApiKey)) continue;
                 list.Add(new SavedSignIn
                 {
                     Id = c.TargetName[Prefix.Length..],
@@ -79,7 +81,8 @@ static class SavedSignIns
                 Comment = "Telnyx Edge saved sign-in",
                 CredentialBlobSize = (uint)blob.Length,
                 CredentialBlob = ptr,
-                Persist = CRED_PERSIST_LOCAL_MACHINE, // this user, this PC; not roamed
+                // This user on this PC only; never CRED_PERSIST_ENTERPRISE, which roams with the profile.
+                Persist = CRED_PERSIST_LOCAL_MACHINE,
                 UserName = s.Name,
             };
             if (!CredWrite(ref c, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());

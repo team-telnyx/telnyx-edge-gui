@@ -9,7 +9,7 @@
 #   pwsh windows/build.ps1 -Arch x64 -SmokeTest     also start the built app's server and check it
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
-  [string] $NodeVersion = 'v24.21.0',
+  [ValidatePattern('^v\d+\.\d+\.\d+$')] [string] $NodeVersion = 'v24.21.0',
   [switch] $SmokeTest
 )
 $ErrorActionPreference = 'Stop'
@@ -38,9 +38,11 @@ $sums = Join-Path $cache "SHASUMS256-$NodeVersion.txt"
 Invoke-WebRequest "https://nodejs.org/dist/$NodeVersion/SHASUMS256.txt" -OutFile $sums
 if (-not (Test-Path $zip)) { Invoke-WebRequest "https://nodejs.org/dist/$NodeVersion/$nodeName.zip" -OutFile $zip }
 # Verify the download against the release's published checksums.
-$expected = (Select-String -Path $sums -Pattern " $nodeName\.zip$").Line.Split(' ')[0]
+$line = @(Select-String -Path $sums -Pattern "^[0-9a-f]{64}\s+$([regex]::Escape("$nodeName.zip"))$")
+if ($line.Count -ne 1) { throw "No checksum for $nodeName.zip in SHASUMS256.txt" }
+$expected = $line[0].Line.Split(' ')[0].ToLower()
 $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-if ($expected -ne $actual) { Remove-Item $zip; throw "Checksum mismatch for $nodeName.zip" }
+if ($expected -cne $actual) { Remove-Item $zip; throw "Checksum mismatch for $nodeName.zip" }
 Expand-Archive $zip -DestinationPath $work -Force
 Copy-Item "$work\$nodeName\node.exe", "$work\$nodeName\LICENSE" "$app\node\"
 

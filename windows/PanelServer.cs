@@ -28,13 +28,27 @@ sealed class PanelServer : IDisposable
     {
         var bundled = Path.Combine(AppContext.BaseDirectory, "node", "node.exe");
         if (File.Exists(bundled)) return bundled;
+#if DEBUG
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
         {
-            var candidate = Path.Combine(dir.Trim(), "node.exe");
-            if (dir.Length > 0 && File.Exists(candidate)) return candidate;
+            var d = dir.Trim();
+            if (d.Length == 0 || !Path.IsPathFullyQualified(d)) continue;
+            var candidate = Path.Combine(d, "node.exe");
+            if (File.Exists(candidate)) return candidate;
         }
+#endif
         return null;
     }
+
+    // What Node needs from Windows, plus proxy and CA settings for networks that require them.
+    // Everything else (NODE_OPTIONS, TELNYX_API_BASE, COOKIE_SECURE, ...) stays out of the server.
+    static readonly string[] InheritedVariables =
+    [
+        "SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP",
+        "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+        "ProgramData", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS",
+    ];
 
     public async Task StartAsync()
     {
@@ -54,6 +68,11 @@ sealed class PanelServer : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        psi.Environment.Clear();
+        foreach (var name in InheritedVariables)
+            if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } v) psi.Environment[name] = v;
+        var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        psi.Environment["PATH"] = $"{Path.Combine(systemRoot, "System32")};{systemRoot}";
         psi.Environment["PORT"] = Port.ToString();
         psi.Environment["HOST"] = "127.0.0.1";
         psi.Environment["EDGE_CP_DATA_DIR"] = App.DataDir;
@@ -66,7 +85,7 @@ sealed class PanelServer : IDisposable
         {
             if (e.Data is null) return;
             App.Log(e.Data);
-            if (e.Data.Contains("Control Panel on")) ready.TrySetResult();
+            if (e.Data.Contains($"Control Panel on {Base.GetLeftPart(UriPartial.Authority)}")) ready.TrySetResult();
         };
         p.ErrorDataReceived += (_, e) => { if (e.Data is null) return; App.Log(e.Data); lock (errors) errors.AppendLine(e.Data); };
         p.Exited += (_, _) =>
@@ -74,7 +93,7 @@ sealed class PanelServer : IDisposable
             if (!ready.Task.IsCompleted)
             {
                 string detail;
-                lock (errors) detail = errors.ToString().Trim();
+                lock (errors) detail = App.Redact(errors.ToString().Trim());
                 ready.TrySetException(new InvalidOperationException($"The panel server stopped during start-up (exit code {p.ExitCode}).{(detail.Length > 0 ? "\n\n" + detail : "")}"));
             }
             else if (process is not null) Died?.Invoke(p.ExitCode);
