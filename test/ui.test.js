@@ -24,3 +24,16 @@ test('app.js takes NAV and TABS from help.js', () => {
   const imports = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]\.\/help\.js['"]/g)].flatMap((m) => m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]));
   for (const name of ['NAV', 'TABS']) assert.ok(imports.includes(name), `app.js does not import ${name} from ./help.js`);
 });
+
+test('CloudFS credentials are masked outside the once-only token dialog', () => {
+  const src = source;
+  const line = src.match(/^const maskUrl = .*;$/m);
+  assert.ok(line, 'maskUrl is defined on one line');
+  const maskUrl = new Function(`${line[0]}; return maskUrl;`)();
+  assert.equal(maskUrl('postgres://fs_user:s3cr3t-token@meta.example.com:5432/fs'), 'postgres://fs_user:••••@meta.example.com:5432/fs');
+  assert.equal(maskUrl('postgres://meta.example.com/fs?user=a&password=s3cr3t&sslmode=require'), 'postgres://meta.example.com/fs?user=a&password=••••&sslmode=require');
+  assert.equal(maskUrl('postgres://meta.example.com/fs'), 'postgres://meta.example.com/fs');
+  // The detail and list pages only ever see the scrubbed record.
+  assert.match(src, /const fsys = withoutSecrets\(/);
+  assert.match(src, /kind === 'cloudfs' \? withoutSecrets\(x\)/);
+});

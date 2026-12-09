@@ -868,7 +868,7 @@ function rowActions(kind, x, reload) {
 PAGES.list = async ({ kind, content, force, alive }) => {
   const k = KIND[kind];
   setCrumbs([[k.title]]);
-  const items = await listOf(kind, force);
+  const items = (await listOf(kind, force)).map((x) => (kind === 'cloudfs' ? withoutSecrets(x) : x));
   if (!alive()) return;
   if (kind === 'domains') {
     const fns = await listOf('functions').catch(() => []);
@@ -1277,8 +1277,19 @@ PAGES.kvsDetail = async ({ id, sub, content, alive }) => {
 
 const ROTATABLE = /^(ready|needs_format)$/;
 
+/** Hide a password or token in a URL: `postgres://user:secret@host` becomes `postgres://user:••••@host`. */
+const maskUrl = (u) => String(u).replace(/(\/\/[^:/@\s]*:)[^@/\s]+@/, '$1••••@').replace(/([?&](?:password|token|meta_token)=)[^&#]*/gi, '$1••••');
+/**
+ * A CloudFS record without credentials. Telnyx shows the metadata token only when it issues it
+ * (see showMetaToken); everywhere else the token is dropped and the URL masked, in case Telnyx ever returns them.
+ */
+function withoutSecrets(x) {
+  const { meta_token: _t, ...rest } = x;
+  return rest.meta_url ? { ...rest, meta_url: maskUrl(rest.meta_url) } : rest;
+}
+
 PAGES.cloudfsDetail = async ({ id, sub, content, alive }) => {
-  const { item: fsys } = await api('GET', `/api/cloudfs/${enc(id)}`);
+  const fsys = withoutSecrets((await api('GET', `/api/cloudfs/${enc(id)}`)).item);
   if (!alive()) return;
   detailCrumbs('cloudfs', fsys, sub);
   const rotate = async () => {
@@ -1297,7 +1308,7 @@ PAGES.cloudfsDetail = async ({ id, sub, content, alive }) => {
   if (sub === 'raw') { fill(tab, card('Raw JSON', jsonBlock(fsys))); return; }
   const bucket = fsys.s3_endpoint && fsys.s3_bucket ? `${String(fsys.s3_endpoint).replace(/\/+$/, '')}/${fsys.s3_bucket}` : fsys.s3_bucket;
   fill(tab, h('div.grid.two',
-    card('Details', fieldsTable(fsys, ['meta_token'])),
+    card('Details', fieldsTable(fsys)),
     h('div.stack',
       fsys.status === 'needs_format' ? note(['Run ', node('code', '', 'juicefs format'), ' with the metadata URL before the first mount.'], 'warn') : null,
       fsys.error ? note(String(fsys.error)) : null,

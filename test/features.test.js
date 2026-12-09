@@ -18,8 +18,13 @@ const acct = mock.accounts['acct-a'];
 const fnByName = (n) => acct.funcs.find((f) => f.name === n);
 const callsTo = (method, re) => acct.calls.filter((c) => c.method === method && re.test(c.path));
 const lastCall = (method, re) => callsTo(method, re).at(-1);
-const NO_HEADERS = /Missing Idempotency-Key/;
 const SKIP = 'needs the headers option in lib/telnyx.js call()';
+
+// Skip the Idempotency-Key tests only while call() cannot send extra headers. Once it can,
+// they must pass: a later change that drops the header fails them instead of skipping.
+const { call } = await import('../lib/telnyx.js');
+await call(GOOD, 'GET', '/v2/compute/funcs', { headers: { 'X-Header-Probe': '1' } });
+const CALL_SENDS_HEADERS = acct.calls.at(-1).headers?.['x-header-probe'] === '1';
 
 let proc, base, dataDir;
 
@@ -121,13 +126,8 @@ test('cloudfs: create validates name and region before calling Telnyx', async ()
 });
 
 test('cloudfs: create sends an Idempotency-Key and returns the token once', async (t) => {
-  let created;
-  try {
-    created = await edge.create(P, 'cloudfs', { name: ' New-FS ', region: 'us-west-1' });
-  } catch (e) {
-    if (e.status === 422 && NO_HEADERS.test(e.message)) { t.skip(SKIP); return; }
-    throw e;
-  }
+  if (!CALL_SENDS_HEADERS) { t.skip(SKIP); return; }
+  const created = await edge.create(P, 'cloudfs', { name: ' New-FS ', region: 'us-west-1' });
   const sent = lastCall('POST', /^\/v2\/storage\/cloudfs$/);
   assert.match(sent.headers['idempotency-key'], /^[A-Za-z0-9_-]{1,255}$/);
   assert.deepEqual(JSON.parse(sent.body), { name: 'new-fs', region: 'us-west-1' });
@@ -141,13 +141,8 @@ test('cloudfs: create sends an Idempotency-Key and returns the token once', asyn
 
 test('cloudfs: rotate the meta token', async (t) => {
   const fsId = acct.cloudfs[0].id;
-  let r;
-  try {
-    r = await edge.cloudfsAction(P, fsId, 'rotate-meta-token');
-  } catch (e) {
-    if (e.status === 422 && NO_HEADERS.test(e.message)) { t.skip(SKIP); return; }
-    throw e;
-  }
+  if (!CALL_SENDS_HEADERS) { t.skip(SKIP); return; }
+  const r = await edge.cloudfsAction(P, fsId, 'rotate-meta-token');
   const sent = lastCall('POST', /rotate-meta-token$/);
   assert.match(sent.headers['idempotency-key'], /^[A-Za-z0-9_-]{1,255}$/);
   assert.equal(sent.body, '');
