@@ -45,7 +45,7 @@ npm run mac          # build the Mac app and .dmg into dist/ (npm run mac:instal
 `npm run mac` builds **Telnyx Edge.app** and `TelnyxEdge-<version>.dmg`. The app is a native macOS window around the panel. It is universal (Apple silicon and Intel) and bundles Node.js (`NODE_VERSION`, an LTS release, checked against the release's SHA-256 sums). The Mac that runs it needs nothing installed. Building needs only the Xcode command line tools.
 
 - **Runs the panel privately.** The app starts the server on a random `127.0.0.1` port and stops it when you quit. If the app crashes, the server exits too. The server gets only the environment it needs (`PATH`, `HOME`, `TMPDIR`, `LANG`, the proxy variables and `NODE_EXTRA_CA_CERTS`, and its own settings), so `TELNYX_API_BASE` and the other variables above do not reach it. Its error output is passed on with keys masked.
-- **Stays on the panel.** The window only loads the panel itself. Other `http`/`https` links you click open in your browser; other schemes, new windows and pop-ups are refused. Files download only from the panel and from `blob:` URLs its own page made. The page's messages to the app are accepted only from the panel's main frame, and each command and its arguments are checked.
+- **Stays on the panel.** The window only loads the panel itself. Other `http`/`https` links you click open in your browser; other schemes, new windows and pop-ups are refused. Files download only from the panel. The page's messages to the app are accepted only from the panel's main frame, and each command and its arguments are checked.
 - **Remembers sign-ins.** Tick *Remember on this Mac* when you sign in and the key is stored in the macOS Keychain. Next time, the app signs in with the key you used most recently. The sign-in screen lists every saved key, so you can pick another one. Saved keys never go to the page: the app signs in by itself and passes only the session cookie to the window.
 - **Profiles stay on disk.** Vaults live in `~/Library/Application Support/Telnyx Edge Control Panel/` (*Telnyx Edge → Show Data Folder in Finder*), separate from the web version's `data/`.
 - **Removing things:**
@@ -87,9 +87,8 @@ Every Edge object type has its own page: a filterable list with per-row **open /
 | **Custom domains** | Verification status, DNS TXT record, certificate status | Route to another function, verify, upload a TLS cert | New hostname |
 | **Actors** | Details, placement and persisted instances | — (registered by shipping) | — |
 | **CloudFS filesystems** (beta) | Details and mount settings; the metadata token is shown once, after create or rotate | Rename, rotate the metadata token | — |
-| **Networks** | WireGuard Interfaces, peers and DNS servers of each Network | Rename; add or delete interfaces, peers and DNS servers | — |
 
-Each function also has an **Access & networking** tab (`GET /api/functions/{id}/access`): its public URL, the Private Ingress status the API reports in `private_access`, its network bindings, and a `func.toml` helper. Private access and network bindings are set in `func.toml` and applied by `telnyx-edge ship`; the API has no call to change them on a deployed function. The Networks page uses `/v2/networks`, `/v2/wireguard_interfaces`, `/v2/wireguard_peers`, `/v2/dns_servers` and `/v2/network_coverage` through `/api/networks/…` routes (see `networkRoute` in `lib/access.js`). Details and sources: [PRIVATE-NETWORKING.md](PRIVATE-NETWORKING.md).
+Each function also has an **Access & networking** tab (`GET /api/functions/{id}/access`): its public URL, the Private Ingress status the API reports in `private_access`, its network bindings, and a `func.toml` helper. Private access and network bindings are set in `func.toml` and applied by `telnyx-edge ship`; the API has no call to change them on a deployed function. The tab reads only the function record; the app calls no Networking API. Details and sources: [PRIVATE-NETWORKING.md](PRIVATE-NETWORKING.md).
 
 Deletes of functions, databases and namespaces require typing the name. **Jobs** lists background duplicates with a live log. The **API explorer** sends any request under `/v2/compute/…` or `/v2/storage/…` with the active profile's key, and can copy it as `curl`.
 
@@ -101,7 +100,7 @@ Each function is also reachable per region at `<name>.<region>.telnyxcompute.com
 
 ## API coverage
 
-The read endpoints (lists, function detail, revisions, `metric_aggregates`, logs, log export, storage detail, KV keys, bindings) were checked against the live API. The write endpoints use the request shapes of the `telnyx-edge` CLI v0.5.x (for example `POST /funcs/{id}/actions/rollback`, `POST /sqldbs/{id}/actions/query`, `PUT /kvs/{id}/keys/{key}`, `POST /domains/{id}/actions/verify`), and they have been exercised only against the mock. Added in 1.1.0 and taken from the public OpenAPI specification: `GET /funcs/{id}/ship_inspection`, `DELETE /sqldbs/{id}?force=true`, CloudFS under `/v2/storage/cloudfs` (create and `actions/rotate-meta-token` send an `Idempotency-Key`), and the Networks, WireGuard and DNS server endpoints listed in [PRIVATE-NETWORKING.md](PRIVATE-NETWORKING.md#endpoints-the-app-uses). If Telnyx answers differently, the panel shows the Telnyx error as-is, and the API explorer can send the corrected request. The endpoint paths are all in `lib/edge.js`.
+The read endpoints (lists, function detail, revisions, `metric_aggregates`, logs, log export, storage detail, KV keys, bindings) were checked against the live API. The write endpoints use the request shapes of the `telnyx-edge` CLI v0.5.x (for example `POST /funcs/{id}/actions/rollback`, `POST /sqldbs/{id}/actions/query`, `PUT /kvs/{id}/keys/{key}`, `POST /domains/{id}/actions/verify`), and they have been exercised only against the mock. Added in 1.1.0 and taken from the public OpenAPI specification: `GET /funcs/{id}/ship_inspection`, `DELETE /sqldbs/{id}?force=true` and CloudFS under `/v2/storage/cloudfs` (create and `actions/rotate-meta-token` send an `Idempotency-Key`). If Telnyx answers differently, the panel shows the Telnyx error as-is, and the API explorer can send the corrected request. The endpoint paths are all in `lib/edge.js`.
 
 ## Files
 
@@ -110,7 +109,7 @@ server.js          HTTP server: auth, profiles, Edge routes, static UI
 lib/telnyx.js      Telnyx REST client (pagination, errors, key check)
 lib/vault.js       encrypted profile vaults and sessions
 lib/edge.js        Edge objects: list/get/create/update/delete, details, SQL, KV, CloudFS, duplicates, jobs, explorer
-lib/access.js      function access (Private Ingress, network bindings) and Networks, WireGuard, DNS servers
+lib/access.js      function access: Private Ingress and network bindings, from the function record
 lib/validate.js    input checks, API path checks and key masking shared by the server and the libraries
 public/            UI (vanilla JS, no build)
 test/              node:test suite + mock Telnyx API (node:sqlite for SQL)

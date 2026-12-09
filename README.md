@@ -17,7 +17,7 @@
 ![WebView2](https://img.shields.io/badge/Windows%20UI-WebView2-0078D4)
 ![No npm dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen)
 
-A desktop app for managing **Telnyx Edge Compute**: functions, actors, secrets, API key bindings, custom domains, SQL databases, KV namespaces, CloudFS filesystems, and the private Networks functions join. You can switch between several Telnyx accounts without signing in again each time.
+A desktop app for managing **Telnyx Edge Compute**: functions, actors, secrets, API key bindings, custom domains, SQL databases, KV namespaces and CloudFS filesystems, including private functions and their network bindings. You can switch between several Telnyx accounts without signing in again each time.
 
 ![Telnyx Edge, Overview page (sample data)](docs/screenshot.png)
 
@@ -80,7 +80,7 @@ From then on, the app opens straight into the account you used last.
   |---|---|
   | | **Overview**: counts, failures and recent changes, grouped like the sidebar |
   | **Compute** | **Functions**, **Actors**, **Regions** |
-  | **Configuration** | **Secrets**, **API key bindings**, **Custom domains**, **Networks** |
+  | **Configuration** | **Secrets**, **API key bindings**, **Custom domains** |
   | **Storage** | **SQL databases**, **KV namespaces**, **CloudFS filesystems** |
   | **Tools** | **API explorer**, **Background jobs** |
   | **Account** | **Profiles** |
@@ -92,7 +92,7 @@ From then on, the app opens straight into the account you used last.
   - **function metrics, logs and revisions**, with rollback, and the **last ship** result: which stage failed and why;
   - the **region** each function is running in (see [Regions](#regions));
   - **CloudFS filesystems** (beta): create, rename, delete and rotate the metadata token;
-  - each function's **Access & networking** tab, and the **Networks** page (see [Private functions and networks](#private-functions-and-networks));
+  - each function's **Access & networking** tab (see [Private functions and network bindings](#private-functions-and-network-bindings));
   - an **API explorer** for any `/v2/compute` or `/v2/storage` request.
 - **Help on every page.** Hover the **?** next to a page title for what the page is for and a link to the Telnyx docs. The **Help** column on the right explains everything on the current page and tab; collapse it with the button at its top.
 - **Links and downloads.** Links to other sites open in your browser. SQL exports ask where to save the file.
@@ -124,12 +124,11 @@ The **Regions** page (under **Compute**) shows every function with the regions i
 - **Regional URLs.** Telnyx Edge runs in `us-east-1` (Atlanta), `us-east-2` (New York), `us-west-1` (Los Angeles), `eu-west-1` (Amsterdam), `ap-southeast-2` (Sydney) and `me-central-1` (Abu Dhabi). A function at `<name>.telnyxcompute.com` can also be reached in one region at `<name>.<region>.telnyxcompute.com`. The function's **Regions** tab lists these URLs. **Check**, there or on the **Regions** page, sends one request for `/` to each and shows which regions answer. A region where the function isn't deployed answers 404 and shows *not deployed*.
 - The column is filled in a moment after the list appears, and it's refreshed at most once a minute. The filter box matches regions too.
 
-## Private functions and networks
+## Private functions and network bindings
 
 - **Private functions.** Telnyx calls this *Private Ingress*. With `private = true` in `func.toml`, a function has no public URL: it answers 404 there. A `[network.<NAME>]` binding with `ingress = true` lets hosts on your Network request it by a private name such as `my-func-1a2b3c4d-5.private.telnyxcompute.com`.
-- **Reaching private hosts.** A `[network.<NAME>]` binding with the id of a WireGuard Interface joins the function to that Network, and `env.<NAME>.fetch()` reaches the hosts on it.
-- **Where to set them.** Both settings live in `func.toml` and take effect when you run `telnyx-edge ship`. Telnyx has no API to change them on a deployed function, so the app has no switch for them. A function's **Access & networking** tab shows what is set and writes the `func.toml` lines for you.
-- **Networks page.** Under **Configuration → Networks**, create Networks, WireGuard Interfaces, peers and DNS servers. When you add a peer, its configuration, with the private key, is shown once: copy or save it then. Interfaces, DNS servers and the ingress are billed monthly by Telnyx.
+- **Reaching private hosts.** A `[network.<NAME>]` binding with the id of a WireGuard Interface makes the function a peer of that interface, and `env.<NAME>.fetch()` reaches the private hosts behind it.
+- **Where to set them.** Both settings live in `func.toml` and take effect when you run `telnyx-edge ship`. Telnyx has no API to change them on a deployed function, so the app has no switch for them. A function's **Access & networking** tab shows what is set, as the function record reports it, and writes the `func.toml` lines for you. Paste the WireGuard Interface id there; it's filled in when the function already has a binding.
 
 See [docs/PRIVATE-NETWORKING.md](docs/PRIVATE-NETWORKING.md) for the details and sources.
 
@@ -176,7 +175,7 @@ Removing the app keeps your profiles and saved keys, so reinstalling brings them
 | A save or delete fails with a Telnyx error | The error message comes straight from Telnyx. Changes to Edge objects follow the request formats of the `telnyx-edge` CLI, and Telnyx may have changed them. You can send a corrected request from the **API explorer**. |
 | A function's last ship failed | Open the function's **Revisions** tab. **Last ship** shows the stage that failed, the reason and a log excerpt from Telnyx. |
 | A function's **Region** shows `—` | It served no requests in the last 24 hours, so there is nothing to read the region from. See [Regions](#regions). |
-| A private function's public URL answers 404 | That is what `private = true` does. Reach it by its private name from a host on the Network, with the Network's DNS server. |
+| A private function's public URL answers 404 | That is what `private = true` does. Reach it by its private name, shown on its **Access & networking** tab, through its Private Ingress. |
 | You're signed out after a while | Sessions end after 8 hours without use, or 24 hours in total. Pick your saved sign-in to continue. |
 
 ## For developers
