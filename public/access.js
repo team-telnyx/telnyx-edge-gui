@@ -10,6 +10,8 @@
 //     refresh()                                     re-render the current page
 //     copy?(text) -> Promise                        clipboard (defaults to navigator.clipboard)
 //     save?(fileName, text) -> Promise              save a file (defaults to a browser download)
+//     confirmDanger?({title, message, name, action, onConfirm}) -> Promise
+//                                                  the app's delete dialog (defaults to a second click)
 //   }
 //
 // Exports:
@@ -122,8 +124,21 @@ function saveButton(deps, name, getText) {
   }, 'Save as file');
 }
 
-/** A button that asks for a second click before it acts, instead of a modal. */
-function confirmButton(label, question, onConfirm, deps) {
+/**
+ * A delete button. With deps.confirmDanger (the app's confirm dialog) it opens
+ * that dialog, asking to type `name` when one is given; `question` is a constant
+ * string, never Telnyx or user data, because the dialog shows it as markup.
+ * Without it, the button asks for a second click instead.
+ */
+function confirmButton(label, question, onConfirm, deps, { title, name } = {}) {
+  if (deps.confirmDanger) {
+    return h('button', {
+      type: 'button',
+      class: 'btn sm danger',
+      onclick: () => Promise.resolve(deps.confirmDanger({ title: title || label, message: question, name: name || undefined, action: label, onConfirm }))
+        .catch((e) => deps.toast(e.message, true)),
+    }, label);
+  }
   const wrap = h('span', { class: 'row' });
   const ask = h('button', { type: 'button', class: 'btn sm danger' }, label);
   ask.addEventListener('click', () => {
@@ -294,7 +309,7 @@ export async function renderNetworkDetail(el, { id, ...deps }) {
       await deps.api('DELETE', base);
       deps.toast('Network deleted');
       location.hash = NETWORKS_PAGE.href;
-    }, deps)),
+    }, deps, { title: 'Delete Network', name: net.name || net.id })),
   ]);
 
   const peersBlock = (x) => {
@@ -320,7 +335,7 @@ export async function renderNetworkDetail(el, { id, ...deps }) {
             result.replaceChildren(muted('Configuration template: PrivateKey is not included, because Telnyx does not keep it.'), pre, h('div', { class: 'row' }, copyButton(deps, () => pre.textContent)));
           } catch (e) { deps.toast(e.message, true); }
         } }, 'Config'),
-        confirmButton('Remove', 'Remove this peer?', async () => { await deps.api('DELETE', `${ibase}/peers/${enc(p.id)}`); done('Peer removed'); }, deps))));
+        confirmButton('Remove', 'Remove this peer?', async () => { await deps.api('DELETE', `${ibase}/peers/${enc(p.id)}`); done('Peer removed'); }, deps, { title: 'Remove WireGuard peer' }))));
     return h('div', { class: 'stack' },
       h('h4', {}, 'Peers'),
       x.peersError ? note(x.peersError, 'bad') : rows.length ? table(['Name', 'ID', 'Last seen', ''], rows) : muted('No peers yet.'),
@@ -337,7 +352,7 @@ export async function renderNetworkDetail(el, { id, ...deps }) {
     h('div', {}, h('div', { class: 'muted small' }, 'Bind a function to this interface in func.toml:'),
       h('pre', { class: 'code' }, `[network.PRIVATE_NET]\nid = "${x.id}"`)),
     peersBlock(x),
-  ], confirmButton('Delete', 'Delete this interface and its peers?', async () => { await deps.api('DELETE', `${base}/interfaces/${enc(x.id)}`); done('Interface deletion requested'); }, deps)));
+  ], confirmButton('Delete', 'Delete this interface and its peers? Functions bound to it lose their network binding until they are shipped with another interface.', async () => { await deps.api('DELETE', `${base}/interfaces/${enc(x.id)}`); done('Interface deletion requested'); }, deps, { title: 'Delete WireGuard Interface', name: x.name || x.id })));
 
   const newIface = inlineForm([await regionSelect(deps, 'cloud_vpn'), input('name', 'Name (optional)', { maxlength: 100 })], 'Create interface', async (v) => {
     await deps.api('POST', `${base}/interfaces`, { region_code: v.region_code, name: v.name || undefined });
@@ -346,7 +361,7 @@ export async function renderNetworkDetail(el, { id, ...deps }) {
 
   const dnsRows = d.dns.map((x) => h('tr', {},
     h('td', {}, x.name || '—'), h('td', {}, x.region_code || '—'), h('td', {}, x.address ? codeText(x.address) : '—'), h('td', {}, chip(x.status)),
-    h('td', { class: 'acts' }, confirmButton('Delete', 'Delete this DNS server?', async () => { await deps.api('DELETE', `${base}/dns/${enc(x.id)}`); done('DNS server deletion requested'); }, deps))));
+    h('td', { class: 'acts' }, confirmButton('Delete', 'Delete this DNS server?', async () => { await deps.api('DELETE', `${base}/dns/${enc(x.id)}`); done('DNS server deletion requested'); }, deps, { title: 'Delete DNS server' }))));
   const newDns = inlineForm([await regionSelect(deps, 'dns_server'), input('name', 'Name', { required: true, maxlength: 100 })], 'Create DNS server', async (v) => {
     await deps.api('POST', `${base}/dns`, { region_code: v.region_code, name: v.name });
     done('DNS server created; it takes a few minutes to provision');

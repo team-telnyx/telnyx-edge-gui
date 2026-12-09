@@ -288,3 +288,27 @@ test('the access tab and Network page render with DOM nodes only', async () => {
     delete globalThis.Node;
   }
 });
+
+test('deletes use the injected confirm dialog, typing the name for Networks and interfaces', async () => {
+  globalThis.Node = FakeNode;
+  globalThis.document = { createElement: (t) => new FakeNode(t), body: new FakeNode('body') };
+  const ui = await import('../public/access.js');
+  try {
+    const calls = [];
+    const page = new FakeNode('div');
+    await ui.renderNetworkDetail(page, { id: NET, ...fakeDeps(), confirmDanger: async (o) => { calls.push(o); return null; } });
+    const click = (label) => page.find((n) => n.tagName === 'BUTTON' && n.textContent === label).listeners.click[0]();
+    await click('Delete Network');
+    await click('Delete');
+    assert.equal(calls[0].name, 'acme');
+    assert.equal(calls[0].action, 'Delete Network');
+    assert.equal(typeof calls[0].onConfirm, 'function');
+    assert.equal(calls[1].name, 'acme-ashburn-va');
+    assert.equal(calls[1].title, 'Delete WireGuard Interface');
+    for (const c of calls) assert.doesNotMatch(c.message, /acme/, 'the dialog message carries no Telnyx data');
+    assert.ok(db.networks.has(NET) && db.interfaces.has(IFACE), 'nothing is deleted before the dialog confirms');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.Node;
+  }
+});
