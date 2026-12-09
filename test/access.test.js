@@ -202,6 +202,9 @@ test('peers: the private key comes back once inside the config and is never stor
   const cfg = await route('GET', `${NET}/interfaces/${IFACE}/peers/${PEER}/config`);
   assert.match(cfg.config, /\[Peer\]/);
   await rejects(route('GET', `${NET}/interfaces/${OTHER_IFACE}/peers/${PEER}/config`), 404);
+  // Upper-case UUIDs in the URL are the same objects: ids are compared once normalised.
+  const upper = await route('GET', `${NET.toUpperCase()}/interfaces/${IFACE.toUpperCase()}/peers/${PEER.toUpperCase()}/config`);
+  assert.match(upper.config, /\[Peer\]/);
   const detail = await route('GET', NET);
   assert.ok(!JSON.stringify(detail).includes('PRIVATE_KEY_ONCE'), 'peer lists never carry a private key');
   assert.deepEqual(await route('DELETE', `${NET}/interfaces/${IFACE}/peers/${made.item.id}`), { ok: true });
@@ -225,6 +228,11 @@ test('func.toml snippet follows the documented settings', async () => {
   assert.ok(!/peer =|ingress =/.test(peerOnly.text), 'peer defaults to true and is not written');
   const unreachable = tomlSnippet({ isPrivate: true, peer: false });
   assert.ok(unreachable.warnings.some((w) => /nothing can reach/.test(w)));
+  const neither = tomlSnippet({ interfaceId: IFACE, peer: false, ingress: false });
+  assert.ok(!/\[network|peer = false/.test(neither.text), 'no binding without peer or ingress');
+  assert.ok(neither.warnings.some((w) => /peer, ingress or both/.test(w)));
+  assert.ok(!neither.warnings.some((w) => /peer = false|default/.test(w)), 'no warning about lines that are not written');
+  assert.deepEqual(tomlSnippet({ peer: false }).warnings, ['These are the defaults: a public function without a network binding.']);
   const injected = tomlSnippet({ funcName: 'a"b\\c\nd', interfaceId: IFACE, bindingName: 'bad name]' });
   assert.match(injected.text, /func_name = "a\\"b\\\\cd"/);
   assert.match(injected.text, /\[network\.PRIVATE_NET\]/);
@@ -237,8 +245,11 @@ test('the API key never appears in results', async () => {
 
 // A minimal stand-in for the DOM: enough for public/access.js to build its nodes.
 class FakeNode {
-  constructor(tag) { this.tagName = String(tag).toUpperCase(); this.children = []; this.attrs = {}; this.listeners = {}; this.className = ''; this.value = ''; this.checked = false; this.disabled = false; }
+  constructor(tag) { this.tagName = String(tag).toUpperCase(); this.children = []; this.attrs = {}; this.listeners = {}; this.dataset = {}; this.className = ''; this.value = ''; this.checked = false; this.disabled = false; this.clicks = 0; }
   append(...xs) { for (const x of xs) this.children.push(x); }
+  click() { this.clicks += 1; }
+  // Like a form reset: inputs go back to their value attribute (h() sets value as a property).
+  reset() { this.find((n) => { if (n.tagName === 'INPUT') n.value = n.attrs.value ?? ''; return false; }); }
   replaceChildren(...xs) { this.children = xs.filter((x) => x !== null && x !== undefined); }
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
@@ -246,6 +257,44 @@ class FakeNode {
   get textContent() { return this.children.map((c) => (c instanceof FakeNode ? c.textContent : String(c))).join(''); }
   set textContent(v) { this.children = [String(v)]; }
   find(pred) { if (pred(this)) return this; for (const c of this.children) { const f = c instanceof FakeNode && c.find(pred); if (f) return f; } return null; }
+}
+
+// FormData over FakeNode: the named inputs and selects of a form.
+class FakeFormData {
+  constructor(form) { this.entries = []; form.find((n) => { if ((n.tagName === 'INPUT' || n.tagName === 'SELECT') && n.attrs.name) this.entries.push([n.attrs.name, n.value]); return false; }); }
+  [Symbol.iterator]() { return this.entries[Symbol.iterator](); }
+}
+
+// The app's builders (UI in app.js) that access.js takes from deps.ui, with the same signatures.
+function testUi() {
+  const h = (tag, props, ...children) => {
+    const [name, ...classes] = tag.split('.');
+    const el = document.createElement(name || 'div');
+    if (classes.length) el.className = classes.join(' ');
+    if (props === null || props === undefined || typeof props !== 'object' || props instanceof Node || Array.isArray(props)) { children.unshift(props); props = {}; }
+    for (const [k, v] of Object.entries(props)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = [el.className, v].filter(Boolean).join(' ');
+      else if (k === 'data') Object.assign(el.dataset, v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'href') el.setAttribute(k, /^(https?:\/\/|#|\/(?!\/))/i.test(String(v)) ? String(v) : '#');
+      else if (['value', 'checked', 'selected', 'disabled'].includes(k)) el[k] = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    el.append(...children.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false && x !== '').map((x) => (x instanceof Node ? x : String(x))));
+    return el;
+  };
+  const cell = (c) => (c && typeof c === 'object' && !(c instanceof Node) && !Array.isArray(c) ? h('td', { class: c.cls }, c.v) : h('td', null, c));
+  return {
+    h,
+    chip: (s) => h('span.chip', s || '—'),
+    card: (title, body, extra = null) => h('div.card', h('div.hd', h('h3', null, title), extra), h('div.bd', body)),
+    table: (headers, rows) => h('table', h('thead', h('tr', headers.map((x) => h('th', null, x)))), h('tbody', rows.map((r) => h('tr', { data: { href: r.href } }, r.cells.map(cell))))),
+    note: (msg, cls = 'bad') => h('div', { class: `note ${cls}` }, msg),
+    loading: () => h('div.loading'),
+    empty: (...msg) => h('div.empty', ...msg),
+    extLink: (href, label) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label),
+  };
 }
 
 function fakeDeps() {
@@ -257,7 +306,7 @@ function fakeDeps() {
     if (parts[1] === 'networks') return access.networkRoute(profile, method, parts.slice(2), u.searchParams, async () => body);
     throw new Error(`unexpected ${path}`);
   };
-  return { api, toast: (m, bad) => toasts.push([m, !!bad]), alive: () => true, refresh: () => {}, toasts };
+  return { ui: testUi(), api, toast: (m, bad) => toasts.push([m, !!bad]), alive: () => true, refresh: () => {}, toasts };
 }
 
 test('the access tab and Network page render with DOM nodes only', async () => {
@@ -274,7 +323,9 @@ test('the access tab and Network page render with DOM nodes only', async () => {
     assert.match(pre.textContent, /\[network\.PRIVATE_NET\]\nid = "33333333-3333-4333-8333-333333333333"\ningress = true/);
 
     const page = new FakeNode('div');
-    await ui.renderNetworkDetail(page, { id: NET, ...fakeDeps() });
+    const loaded = [];
+    await ui.renderNetworkDetail(page, { id: NET, ...fakeDeps(), onLoad: (n) => loaded.push(n.name) });
+    assert.deepEqual(loaded, ['acme'], 'onLoad gets the Network, for the breadcrumb');
     assert.match(page.textContent, /acme-ashburn-va/);
     assert.match(page.textContent, /laptop/);
     const regionOptions = [];
@@ -284,6 +335,7 @@ test('the access tab and Network page render with DOM nodes only', async () => {
     const list = new FakeNode('div');
     await ui.renderNetworks(list, fakeDeps());
     assert.match(list.textContent, /acme/);
+    assert.ok(list.find((n) => n.tagName === 'TR' && n.dataset.href === `#/networks/${NET}`), 'a Network row opens the Network');
   } finally {
     delete globalThis.document;
     delete globalThis.Node;
@@ -310,6 +362,62 @@ test('deletes use the injected confirm dialog, typing the name for Networks and 
     assert.ok(db.networks.has(NET) && db.interfaces.has(IFACE), 'nothing is deleted before the dialog confirms');
   } finally {
     delete globalThis.document;
+    delete globalThis.Node;
+  }
+});
+
+test('a new peer: its config saves as a .conf download, the form resets and nothing wipes the key before Done', async () => {
+  globalThis.Node = FakeNode;
+  globalThis.FormData = FakeFormData;
+  globalThis.document = { createElement: (t) => new FakeNode(t), body: new FakeNode('body') };
+  const { createObjectURL, revokeObjectURL } = URL;
+  const blobs = [];
+  URL.createObjectURL = (b) => { blobs.push(b); return 'blob:http://127.0.0.1/0000-peer-conf'; };
+  URL.revokeObjectURL = () => {};
+  const ui = await import('../public/access.js');
+  try {
+    let refreshes = 0;
+    const deps = { ...fakeDeps(), refresh: () => { refreshes += 1; } };
+    const page = new FakeNode('div');
+    await ui.renderNetworkDetail(page, { id: NET, ...deps });
+    const button = (label) => page.find((n) => n.tagName === 'BUTTON' && n.textContent === label);
+    const form = (label) => page.find((n) => n.tagName === 'FORM' && n.find((b) => b.tagName === 'BUTTON' && b.textContent === label));
+    const field = (f, name) => f.find((n) => n.attrs.name === name);
+    const submit = (f) => f.listeners.submit[0]({ preventDefault() {} });
+    const peerPosts = () => requests.filter((r) => r.method === 'POST' && r.url === '/v2/wireguard_peers').length;
+
+    const add = form('Add peer');
+    field(add, 'name').value = 'my phone';
+    await submit(add);
+    assert.match(page.textContent, /PrivateKey = PRIVATE_KEY_ONCE=/);
+    assert.equal(field(add, 'name').value, '', 'the Add peer form is reset');
+
+    button('Save as file').listeners.click[0]();
+    const a = document.body.children.find((n) => n.tagName === 'A');
+    assert.equal(a.href, 'blob:http://127.0.0.1/0000-peer-conf', 'the link is the blob URL, not #');
+    assert.equal(a.attrs.download, 'my_phone.conf');
+    assert.equal(a.clicks, 1);
+    assert.match(await blobs[0].text(), /PrivateKey = PRIVATE_KEY_ONCE=/);
+
+    // While the key is on screen, a change elsewhere does not re-render the page…
+    await submit(form('Rename'));
+    assert.equal(refreshes, 0);
+    assert.match(deps.toasts.at(-1)[0], /click Done/);
+    // …and another peer is not added over it.
+    const posts = peerPosts();
+    field(add, 'name').value = 'second';
+    await submit(add);
+    assert.equal(peerPosts(), posts, 'no second peer while the first key is shown');
+    assert.match(add.textContent, /click Done/);
+    assert.match(page.textContent, /PRIVATE_KEY_ONCE/);
+
+    button('Done').listeners.click[0]();
+    assert.equal(refreshes, 1, 'Done refreshes the page');
+  } finally {
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    for (const [k, p] of db.peers) if (p.name === 'my phone') db.peers.delete(k);
+    delete globalThis.document;
+    delete globalThis.FormData;
     delete globalThis.Node;
   }
 });

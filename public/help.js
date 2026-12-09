@@ -111,6 +111,7 @@ export const HELP = {
         ['Logs', '**Runtime** is what your code printed; **Requests** is one row per HTTP request with status, duration, size and region.'],
         ['Regions', 'Where the function served requests, and its address in each region with a **Check**.'],
         ['Log export', 'Pushes this function’s logs to your own HTTPS endpoint, with optional headers such as an `Authorization` token.'],
+        ['Access & networking', 'Whether the public URL is on, the function’s Private Ingress and network bindings, and the `func.toml` lines that set them up.'],
         RAW,
       ]],
     ],
@@ -357,6 +358,7 @@ export const HELP = {
         ['New Network', 'Creates an empty Network. It is free; the interfaces, DNS servers and ingress added to it are billed monthly.'],
       ]],
       ['On a Network', [
+        ['Rename', 'Changes the Network’s name. Its id, interfaces and peers stay the same.'],
         ['WireGuard Interfaces', 'One per region. Devices join as peers, and a function joins through a `[network.<NAME>]` binding in func.toml with the interface id (not the Network id).'],
         ['Peers', '**Add peer** creates a device and shows its wg-quick configuration once, with the private key filled in. Save it then: Telnyx does not keep the key. **Config** shows the template without the key.'],
         ['DNS servers', 'Answer the private names of functions (`*.private.telnyxcompute.com`) for hosts on the Network. Create one in a region where the Network has an interface.'],

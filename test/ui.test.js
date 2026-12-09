@@ -28,6 +28,25 @@ test('the Access & networking tab and the Networks page are wired in', async () 
   assert.match(code, /PAGES\.networks = /);
 });
 
+test('the router opens only sidebar pages, never the internal handlers in PAGES', () => {
+  const line = code.match(/^\s*const page = first === '' .*;$/m);
+  assert.ok(line, 'route() picks its page on one `const page = first === \'\' …` line');
+  assert.match(line[0], /NAV_ITEM\.has\(first\) && Object\.hasOwn\(PAGES, first\)/, 'top-level pages must be sidebar routes');
+  assert.match(code, /const NAV_ITEM = new Map\(NAV\.flatMap/);
+  const routes = new Set(NAV.flatMap((g) => g.items.map(([r]) => r)));
+  const internal = ['overview', 'list', 'genericDetail'];
+  for (const [, name] of code.matchAll(/^PAGES\.(\w+) = /gm)) {
+    if (internal.includes(name) || name.endsWith('Detail')) assert.ok(!routes.has(name), `${name} is internal but in NAV`);
+    else assert.ok(routes.has(name), `PAGES.${name} is not reachable: add it to NAV`);
+  }
+  for (const r of ['networks', 'regions', 'explorer', 'jobs', 'profiles']) assert.match(code, new RegExp(`^PAGES\\.${r} = `, 'm'), `no PAGES.${r}`);
+});
+
+test('the Network page names the Network in its breadcrumb once loaded', () => {
+  assert.match(code, /renderNetworkDetail\(body, \{ id, \.\.\.accessDeps\(alive\), onLoad: /);
+  assert.match(code, /const accessDeps = \(alive\) => \(\{ ui: UI,/, 'access.js builds with the app\'s UI helpers');
+});
+
 test('every sidebar icon exists in ICONS', () => {
   const block = code.match(/const ICONS = \{([\s\S]*?)\n\};/);
   assert.ok(block, 'no `const ICONS = {` … `};` block in app.js');

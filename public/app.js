@@ -782,7 +782,8 @@ async function route(force = false) {
   const content = $('#content');
   fill(content, loading());
   const first = parts[0] || '';
-  const page = first === '' ? PAGES.overview : KIND[first] ? (parts[1] ? PAGES[`${first}Detail`] || PAGES.genericDetail : PAGES.list) : Object.hasOwn(PAGES, first) ? PAGES[first] : null;
+  // Top-level pages are the sidebar's; PAGES also holds internal handlers (list, *Detail) that are not routes.
+  const page = first === '' ? PAGES.overview : KIND[first] ? (parts[1] ? PAGES[`${first}Detail`] || PAGES.genericDetail : PAGES.list) : NAV_ITEM.has(first) && Object.hasOwn(PAGES, first) ? PAGES[first] : null;
   if (!page) { fill(content, empty('Page not found.')); setCrumbs([['Not found']]); return; }
   try {
     await page({ parts, kind: first, id: parts[1], sub: parts[2], extra: parts[3], force, content, alive: () => seq === S.seq });
@@ -994,9 +995,10 @@ const FUNCTION_TABS = [];
 const FUNCTION_CARDS = [];
 const UI = { h, node, fill, icon, chip, plain, code, mono, extLink, card, table, fieldsTable, dataTable, jsonBlock, btn, iconBtn, dialog, confirmDanger, api, toast, helpText, note, empty, loading, spinner, fmtDate, ago, enc };
 
-// Access & networking (public/access.js): the function tab and the Networks page.
-// confirmDanger gets only constant text as `message` and the object's name as `name`.
-const accessDeps = (alive) => ({ api, toast, alive, confirmDanger, refresh: () => route(true), copy: NATIVE ? (text) => native('copy', { text }) : undefined });
+// Access & networking (public/access.js): the function tab and the Networks page, built with
+// the same UI builders. confirmDanger shows `message` as text; access.js passes only constant
+// text there and the object's name as `name`.
+const accessDeps = (alive) => ({ ui: UI, api, toast, alive, confirmDanger, refresh: () => route(true), copy: NATIVE ? (text) => native('copy', { text }) : undefined });
 FUNCTION_TABS.push({
   key: ACCESS_TAB[0],
   label: ACCESS_TAB[1],
@@ -1135,8 +1137,9 @@ PAGES.networks = async ({ id, content, alive }) => {
   const body = h('div');
   fill(content, pageHead({ ic: 'net', title: NETWORKS_PAGE.title, topic: 'networks', desc: 'Private Networks, WireGuard Interfaces, peers and DNS servers that functions join.' }), body);
   if (id) {
-    setCrumbs([[NETWORKS_PAGE.title, NETWORKS_PAGE.href], [id]]);
-    return renderNetworkDetail(body, { id, ...accessDeps(alive) });
+    const crumbs = (label) => setCrumbs([[NETWORKS_PAGE.title, NETWORKS_PAGE.href], [label]], NETWORKS_PAGE.key);
+    crumbs(id);
+    return renderNetworkDetail(body, { id, ...accessDeps(alive), onLoad: (net) => { if (alive()) crumbs(net?.name || id); } });
   }
   setCrumbs([[NETWORKS_PAGE.title]]);
   return renderNetworks(body, accessDeps(alive));
