@@ -22,7 +22,7 @@ Sources: [Private Ingress](https://developers.telnyx.com/docs/edge-compute/priva
 - Status: `GET /v2/compute/funcs/{id}` returns a `private_access` object for a function with `ingress = true`. It holds `network_interface_id`, `wireguard_peer_id`, `address`, `hostnames` (the private name first) and `status` (`provisioning`, `active` or `error`). A function without ingress has no `private_access`.
 - Billing: $50 a month per ingress. There is one ingress per Network, shared by all its functions.
 
-The documented function record has no field that says whether `private` is on. The app shows it only when the record carries a boolean `private` field. Otherwise it says the API does not report it, and points to the region check on the Overview tab, where a private function's public URL answers `404`.
+The documented function record has no field that says whether `private` is on. The app shows it only when the record carries a boolean `private` field. Otherwise it says the API does not report it, and points to **Check** on the function's Regions tab, where a private function's public URL answers `404`.
 
 Other ways to restrict access exist but are not a "private" switch. A function can check a token or signature in its own code (see the `jwt-auth` example of the CLI), and API key bindings give a function a Telnyx key without exposing one. Neither is a platform setting the app could turn on.
 

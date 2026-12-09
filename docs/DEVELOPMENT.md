@@ -21,6 +21,9 @@ npm run mac          # build the Mac app and .dmg into dist/ (npm run mac:instal
 | `SESSION_IDLE_HOURS` | `8` | Idle timeout (at most 24). Sessions also end after 24 h |
 | `EDGE_CP_DATA_DIR` | `./data` | Encrypted vaults and the server HMAC key |
 | `TELNYX_API_BASE` | `https://api.telnyx.com` | Telnyx API base URL (the tests point it at a mock). Must be `https://`, or `http://` on a loopback address, with no path |
+| `TELNYX_TIMEOUT_MS` | `30000` | Timeout of each Telnyx request (SQL queries allow 120 s) |
+| `EDGE_CP_POLL_MS` | `10000` | How often background jobs check a new database or namespace while it provisions |
+| `EDGE_CP_EXIT_WITH_PARENT` | — | Set by the Mac and Windows apps: the server exits when the app does |
 
 ## Sign-in and profiles
 
@@ -76,8 +79,8 @@ Every Edge object type has its own page: a filterable list with per-row **open /
 
 | Page | Explore | Edit | Duplicate |
 |---|---|---|---|
-| **Functions** | Details, the region requests ran in, bindings resolved to storage names, metrics (1h/6h/24h/7d), revisions with serving flag and failure reasons, runtime and request logs, custom domains, CLI commands | Log export destination, reset a failed function, roll back to a revision | New function, with the log export copied. Code is shipped with `telnyx-edge ship` |
-| **SQL databases** | Tables with row counts, paged table browser, query console (⌘/Ctrl+Enter, asks before write statements), full schema, `.sql` export | Rename, run any SQL | New DB with the schema only, or schema plus rows (background job) |
+| **Functions** | Details, the region requests ran in, bindings resolved to storage names, metrics (1h/6h/24h/7d), revisions with serving flag and failure reasons, the last ship inspection, runtime and request logs, custom domains, CLI commands | Log export destination, reset a failed function, roll back to a revision | New function, with the log export copied. Code is shipped with `telnyx-edge ship` |
+| **SQL databases** | Tables with row counts, paged table browser, query console (⌘/Ctrl+Enter, asks before write statements), full schema, `.sql` export | Rename, run any SQL, delete even while functions bind it | New DB with the schema only, or schema plus rows (background job) |
 | **KV namespaces** | Keys with prefix search and paging; values shown with JSON formatting | Add, edit and delete keys; rename | New namespace, optionally with every key (background job) |
 | **Secrets** | Metadata only. Telnyx never returns values | Replace the value | New name with a value you enter |
 | **API key bindings** | Details, validate | JSON patch | New env name |
@@ -92,13 +95,13 @@ Deletes of functions, databases and namespaces require typing the name. **Jobs**
 
 ## Regions
 
-Telnyx chooses where a function runs. The API has no region field on functions, SQL databases or KV namespaces, and nothing accepts one on create, so the panel has no region selector. The only place a region appears is on each request log. The Functions list and the function overview read the last 24 hours of request logs (up to 250 requests, cached for a minute) and show the regions found there, busiest first. A function with no requests in that window shows `—`.
+Telnyx chooses where a function runs. The API has no region field on functions, SQL databases or KV namespaces, and nothing accepts one on create, so the panel has no region selector. The only place a region appears is on each request log. The Functions list, the function's **Regions** tab and the **Regions** page read the last 24 hours of request logs (up to 250 requests, cached for a minute) and show the regions found there, busiest first. A function with no requests in that window shows `—`.
 
 Each function is also reachable per region at `<name>.<region>.telnyxcompute.com` (the region list is `REGIONS` in `lib/edge.js`). Each region in the list has its own address and a valid certificate. `eu-central-1` (Frankfurt) is left out for now: it currently points to the same address as the main URL, so a check would not show Frankfurt. Add it back once it has its own address. `POST /api/functions/{id}/region-check` requests `/` on the main URL and on every regional URL from the panel server, and reports the status and time of each. A regional URL answers 404 where the function is not deployed, so a region is reported as not deployed only when the main URL does not answer 404 itself. The check is not covered by the tests, because it calls `telnyxcompute.com` directly.
 
 ## API coverage
 
-The read endpoints (lists, function detail, revisions, `metric_aggregates`, logs, log export, storage detail, KV keys, bindings) were checked against the live API. The write endpoints use the request shapes of the `telnyx-edge` CLI v0.5.x (for example `POST /funcs/{id}/actions/rollback`, `POST /sqldbs/{id}/actions/query`, `PUT /kvs/{id}/keys/{key}`, `POST /domains/{id}/actions/verify`), and they have been exercised only against the mock. If Telnyx answers differently, the panel shows the Telnyx error as-is, and the API explorer can send the corrected request. The endpoint paths are all in `lib/edge.js`.
+The read endpoints (lists, function detail, revisions, `metric_aggregates`, logs, log export, storage detail, KV keys, bindings) were checked against the live API. The write endpoints use the request shapes of the `telnyx-edge` CLI v0.5.x (for example `POST /funcs/{id}/actions/rollback`, `POST /sqldbs/{id}/actions/query`, `PUT /kvs/{id}/keys/{key}`, `POST /domains/{id}/actions/verify`), and they have been exercised only against the mock. Added in 1.1.0 and taken from the public OpenAPI specification: `GET /funcs/{id}/ship_inspection`, `DELETE /sqldbs/{id}?force=true`, CloudFS under `/v2/storage/cloudfs` (create and `actions/rotate-meta-token` send an `Idempotency-Key`), and the Networks, WireGuard and DNS server endpoints listed in [PRIVATE-NETWORKING.md](PRIVATE-NETWORKING.md#endpoints-the-app-uses). If Telnyx answers differently, the panel shows the Telnyx error as-is, and the API explorer can send the corrected request. The endpoint paths are all in `lib/edge.js`.
 
 ## Files
 

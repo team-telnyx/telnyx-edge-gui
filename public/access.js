@@ -200,7 +200,7 @@ export async function renderFunctionAccess(el, { id, ...deps }) {
     fn.invoke_url ? h('div', {}, 'Public URL: ', h('a', { href: /^https?:/.test(fn.invoke_url) ? fn.invoke_url : `https://${fn.invoke_url}`, target: '_blank', rel: 'noopener' }, fn.invoke_url)) : muted('No public URL yet.'),
     d.private === true ? note('Public access is off (private = true): the public URL answers 404 and the function is reached only through Private Ingress.', 'warn')
       : d.private === false ? h('p', {}, 'Public access is on.')
-        : h('p', { class: 'muted small' }, 'The API record does not say whether public access is off. ', codeText('private = true'), ' in func.toml turns the public URL off at the next ship; it then answers 404. The Region check on the Overview tab shows what the public URL answers.'),
+        : h('p', { class: 'muted small' }, 'The API record does not say whether public access is off. ', codeText('private = true'), ' in func.toml turns the public URL off at the next ship; it then answers 404. Check on the Regions tab shows what the public URL answers.'),
   ]);
 
   const pa = d.privateAccess;
