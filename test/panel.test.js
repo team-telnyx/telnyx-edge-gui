@@ -1,52 +1,23 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { startMock, KEYS } from './mock-telnyx.js';
+import { startPanel, client as panelClient, raw } from './harness.js';
 
 const GOOD = 'KEY_GOOD_0123456789abcdef';
 const OTHER = 'KEY_OTHER_0123456789abcdef';
-let mock, proc, base, dataDir;
+let mock, panel, base, dataDir;
 
 before(async () => {
   mock = await startMock();
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-cp-'));
-  const port = 40000 + Math.floor(Math.random() * 20000);
-  base = `http://127.0.0.1:${port}`;
-  proc = spawn(process.execPath, ['server.js'], {
-    cwd: path.dirname(path.dirname(fileURLToPath(import.meta.url))),
-    env: { ...process.env, PORT: String(port), TELNYX_API_BASE: mock.url, EDGE_CP_DATA_DIR: dataDir, EDGE_CP_POLL_MS: '40' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  await new Promise((resolve) => proc.stdout.on('data', (d) => { if (String(d).includes('Control Panel on')) resolve(); }));
+  panel = await startPanel({ apiBase: mock.url });
+  ({ base, dataDir } = panel);
 });
 
-after(() => { proc?.kill(); mock?.server.close(); fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }); });
+after(() => { panel?.stop(); mock?.server.close(); });
 
-/** A tiny cookie-keeping client. */
-function client() {
-  let cookie = '';
-  let csrf = '';
-  const req = async (method, p, body, headers = {}) => {
-    const res = await fetch(base + p, {
-      method,
-      headers: { ...(method !== 'GET' ? { 'X-Panel': '1', 'X-CSRF': csrf } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const set = res.headers.get('set-cookie');
-    if (set) cookie = set.split(';')[0];
-    const text = await res.text();
-    let data = text;
-    try { data = JSON.parse(text); } catch { /* text */ }
-    if (data?.csrf) csrf = data.csrf;
-    return { status: res.status, data, headers: res.headers };
-  };
-  return { req, get cookie() { return cookie; } };
-}
+const client = () => panelClient(base);
 
 async function signedIn(key = GOOD) {
   const c = client();
@@ -272,10 +243,7 @@ test('logout ends the session; static files and host checks', async () => {
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.equal((await fetch(`${base}/../server.js`)).status, 404);
   // fetch() forces the Host header, so use a raw request for the DNS-rebinding check.
-  const status = await new Promise((resolve, reject) => {
-    http.get(`${base}/auth/me`, { headers: { Host: 'evil.example' } }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
-  });
-  assert.equal(status, 403);
+  assert.equal((await raw(base, 'GET', '/auth/me', { Host: 'evil.example' })).status, 403);
 });
 
 test('deleting the vault removes every profile and signs out', async () => {
