@@ -10,6 +10,7 @@ import {
   createSession, getSession, endSession, endVaultSessions, deleteVault, activeProfile,
 } from './lib/vault.js';
 import * as edge from './lib/edge.js';
+import * as access from './lib/access.js';
 import { VERSION } from './lib/version.js';
 import * as v from './lib/validate.js';
 
@@ -27,8 +28,8 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
-  // Inline style attributes are still used by the UI's templates.
-  "style-src 'self' 'unsafe-inline'",
+  // The UI builds every element with DOM APIs: no HTML strings, no style attributes.
+  "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
@@ -39,6 +40,8 @@ const CSP = [
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'self'",
+  "require-trusted-types-for 'script'",
+  "trusted-types 'none'",
 ].join('; ');
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -323,17 +326,19 @@ const DETAIL = {
 // Sub-resources each object type answers to: name -> allowed methods.
 const SUBS = {
   '*': { duplicate: ['POST'], raw: ['GET'] },
-  functions: { metrics: ['GET'], logs: ['GET'], revisions: ['GET'], 'region-check': ['POST'], actions: ['POST'] },
+  functions: { metrics: ['GET'], logs: ['GET'], revisions: ['GET'], 'region-check': ['POST'], actions: ['POST'], access: ['GET'] },
   sqldbs: { query: ['POST'], tables: ['GET'], dump: ['GET'] },
   kvs: { keys: ['GET', 'PUT', 'DELETE'] },
   domains: { actions: ['POST'] },
   bindings: { actions: ['POST'] },
+  cloudfs: { actions: ['POST'] },
 };
 // Sub-resources that take a fourth path part, and what it may be.
 const SUB_IDS = {
   'functions/actions': ['reset', 'rollback', 'log-export', 'log-export-delete'],
   'domains/actions': ['verify', 'cert'],
   'bindings/actions': ['validate'],
+  'cloudfs/actions': ['rotate-meta-token'],
   'sqldbs/tables': (t) => v.str(t, 'table', { min: 1, max: 256 }),
 };
 const RANGE_VALUES = ['1h', '6h', '24h', '7d'];
@@ -358,9 +363,17 @@ function query(url, allowed) {
 }
 
 async function edgeRoutes(req, res, s, parts, url) {
-  if (parts.length < 2 || parts.length > 5) return notFound(res);
+  if (parts.length < 2) return notFound(res);
   const profile = activeProfile(s);
   if (!profile) return send(res, 400, { error: 'No active profile. Add one under Profiles.' });
+  // Networks, WireGuard Interfaces, peers and DNS servers: lib/access.js checks every id and body.
+  if (parts[1] === 'networks') {
+    if (parts.length > 8) return notFound(res);
+    query(url, parts.length === 3 && parts[2] === 'regions' ? ['service'] : []);
+    if (url.searchParams.has('service')) v.oneOf(url.searchParams.get('service'), 'service', access.SERVICES);
+    return send(res, 200, await access.networkRoute(profile, req.method, parts.slice(2), url.searchParams, () => readBody(req, 1e4)));
+  }
+  if (parts.length > 5) return notFound(res);
   const owner = s.vault.id;
   const force = v.oneOf(url.searchParams.get('refresh') ?? undefined, 'refresh', ['0', '1'], '0') === '1';
   const [, kindName, id, sub, subId] = parts; // api, kind, id, sub, subId
@@ -399,10 +412,13 @@ async function edgeRoutes(req, res, s, parts, url) {
   }
   v.edgeId(id);
   if (!sub) {
-    query(url, []);
+    if (M !== 'DELETE') query(url, []);
     if (M === 'GET') return send(res, 200, await (DETAIL[kindName] || ((p, i) => edge.genericDetail(p, kindName, i)))(profile, id));
     if (M === 'PATCH') return send(res, 200, { item: await edge.update(profile, kindName, id, await readBody(req)) });
-    if (M === 'DELETE') return send(res, 200, await edge.remove(profile, kindName, id));
+    if (M === 'DELETE') {
+      const del = query(url, kindName === 'sqldbs' ? ['force'] : []);
+      return send(res, 200, await edge.remove(profile, kindName, id, { force: v.oneOf(del.force, 'force', ['0', '1'], '0') === '1' }));
+    }
     return notAllowed(res);
   }
   const methods = SUBS['*'][sub] || SUBS[kindName]?.[sub];
@@ -425,11 +441,12 @@ async function edgeRoutes(req, res, s, parts, url) {
       return send(res, 200, await edge.functionLogs(profile, id, {
         type: v.oneOf(q.type, 'type', ['runtime', 'invocations'], 'runtime'),
         range: v.oneOf(q.range, 'range', RANGE_VALUES, '24h'),
-        limit: v.int(q.limit, 'limit', { min: 1, max: 500, def: 100 }),
+        limit: v.int(q.limit, 'limit', { min: 1, max: 250, def: 100 }),
       }));
     }
     if (sub === 'revisions') return send(res, 200, { revisions: await edge.functionRevisions(profile, id) });
     if (sub === 'region-check') return send(res, 200, await edge.functionRegionCheck(profile, id));
+    if (sub === 'access') return send(res, 200, await access.functionAccess(profile, id));
     if (sub === 'actions') {
       const body = await readBody(req, 1e5);
       if (subId === 'rollback') v.edgeId(body.revision_id, 'revision');
@@ -477,6 +494,7 @@ async function edgeRoutes(req, res, s, parts, url) {
   }
   if (kindName === 'domains' && sub === 'actions') return send(res, 200, { result: await edge.domainAction(profile, id, subId, await readBody(req, 1e5)) });
   if (kindName === 'bindings' && sub === 'actions') return send(res, 200, { result: await edge.bindingAction(profile, id, subId) });
+  if (kindName === 'cloudfs' && sub === 'actions') return send(res, 200, { result: await edge.cloudfsAction(profile, id, subId) });
   return notFound(res);
 }
 

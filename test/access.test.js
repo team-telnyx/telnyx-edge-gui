@@ -52,6 +52,7 @@ function handle(req, res, body) {
     { location: { code: 'frankfurt-de', name: 'Frankfurt, DE' }, available_services: ['virtual_cross_connect'] },
   ]));
   if (r === 'compute' && id === 'funcs') {
+    if (!sub && M === 'GET') return json(200, page([...db.funcs.values()])); // sign-in key check
     const f = db.funcs.get(sub);
     return f ? json(200, { data: f }) : notFound(res);
   }
@@ -310,5 +311,42 @@ test('deletes use the injected confirm dialog, typing the name for Networks and 
   } finally {
     delete globalThis.document;
     delete globalThis.Node;
+  }
+});
+
+// ---------- through server.js ----------
+
+test('server: /api/networks and /api/functions/:id/access are routed, validated and keep keys out of the log', async () => {
+  const { startPanel, client } = await import('./harness.js');
+  const panel = await startPanel({ apiBase: process.env.TELNYX_API_BASE });
+  try {
+    const transcript = [];
+    const c = client(panel.base, transcript);
+    assert.equal((await c.req('POST', '/auth/login', { apiKey: KEY, profileName: 'Net' })).status, 200);
+
+    const list = await c.req('GET', '/api/networks');
+    assert.equal(list.status, 200, JSON.stringify(list.data));
+    assert.ok(list.data.items.some((n) => n.id === NET));
+    assert.equal((await c.req('GET', '/api/networks/regions?service=cloud_vpn')).status, 200);
+    assert.equal((await c.req('GET', '/api/networks/regions?service=nope')).status, 400);
+    assert.equal((await c.req('GET', '/api/networks?service=cloud_vpn')).status, 400, 'service only on /regions');
+    assert.equal((await c.req('GET', '/api/networks?x=1')).status, 400);
+    assert.equal((await c.req('GET', '/api/networks/not-a-uuid')).status, 400);
+    assert.equal((await c.req('GET', `/api/networks/${NET}`)).status, 200);
+    assert.equal((await c.req('GET', `/api/networks/${NET}/interfaces/${IFACE}/peers/${PEER}/config/x/y`)).status, 404);
+    assert.equal((await c.req('PUT', `/api/networks/${NET}`, { name: 'x' })).status, 405);
+
+    const acc = await c.req('GET', `/api/functions/${FUNC}/access`);
+    assert.equal(acc.status, 200, JSON.stringify(acc.data));
+    assert.equal(acc.data.privateAccess.status, 'active');
+    assert.equal((await c.req('GET', `/api/functions/${FUNC}/access?x=1`)).status, 400);
+    assert.equal((await c.req('POST', `/api/functions/${FUNC}/access`, {})).status, 405);
+
+    const peer = await c.req('POST', `/api/networks/${NET}/interfaces/${IFACE}/peers`, { name: 'phone' });
+    assert.equal(peer.status, 200, JSON.stringify(peer.data));
+    assert.doesNotMatch(panel.output(), /PRIVATE_KEY_ONCE|KEY_ACCESS_TEST/, 'no private key or API key in the server log');
+    assert.ok(transcript.every((t) => !t.includes(KEY)), 'the API key never comes back');
+  } finally {
+    panel.stop();
   }
 });

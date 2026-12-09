@@ -303,3 +303,20 @@ test('explorer refuses an oversized query; KV reads refuse control characters', 
   await assert.rejects(edge.explore(P, { method: 'GET', path: `/v2/compute/funcs?x=${'a'.repeat(2100)}` }), { status: 400, message: /Query too long/ });
   await assert.rejects(edge.kvGet(P, acct.kvs[0].id, 'a\nb'), { status: 400 });
 });
+
+test('server: CloudFS rotate and SQL force delete are routed and validated', async () => {
+  const c = client();
+  assert.equal((await c.req('POST', '/auth/login', { apiKey: GOOD, profileName: 'Main' })).status, 200);
+  const fsId = acct.cloudfs[0].id;
+  const rot = await c.req('POST', `/api/cloudfs/${fsId}/actions/rotate-meta-token`, {});
+  assert.equal(rot.status, 200, JSON.stringify(rot.data));
+  assert.ok(rot.data.result.meta_token);
+  assert.equal((await c.req('POST', `/api/cloudfs/${fsId}/actions/format`, {})).status, 404);
+
+  const db = await c.req('POST', '/api/sqldbs', { name: 'force-me' });
+  assert.equal(db.status, 200, JSON.stringify(db.data));
+  assert.equal((await c.req('DELETE', `/api/sqldbs/${db.data.item._id}?force=yes`)).status, 400);
+  assert.equal((await c.req('DELETE', `/api/kvs/${db.data.item._id}?force=1`)).status, 400, 'force is for SQL databases only');
+  assert.equal((await c.req('DELETE', `/api/sqldbs/${db.data.item._id}?force=1`)).status, 200);
+  assert.equal(new URLSearchParams(lastCall('DELETE', /sqldbs/).query).get('force'), 'true');
+});
