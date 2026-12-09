@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startMock, KEYS } from './mock-telnyx.js';
 import { startPanel, client as panelClient, raw } from './harness.js';
 
@@ -258,7 +259,7 @@ test('names inherited from Object are not object types or sub-resources', async 
 test('two servers starting at once on a new data folder agree on server.key', async () => {
   const { spawn } = await import('node:child_process');
   const os = await import('node:os');
-  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname));
+  const root = fileURLToPath(new URL('..', import.meta.url));
   for (let round = 0; round < 5; round++) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-cp-key-'));
     try {
